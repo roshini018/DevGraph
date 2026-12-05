@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
+  ArrowLeft,
   ArrowRight,
   RefreshCw,
   Lock,
@@ -325,13 +326,23 @@ export const ReposPage: React.FC = () => {
     <div className="min-h-screen bg-bg text-text font-sans p-6 sm:p-10 max-w-5xl mx-auto space-y-6 select-none">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-line">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text">
-            Import Git Repository
-          </h1>
-          <p className="text-xs text-subtle mt-1">
-            Connect public or private repositories to generate AST symbol hierarchies and blast-radius impact trees.
-          </p>
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-1.5 text-muted hover:text-text transition-colors text-xs font-mono cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Home
+          </button>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-text">
+              Import Git Repository
+            </h1>
+            <p className="text-xs text-subtle mt-1">
+              Connect public or private repositories to generate AST symbol hierarchies and blast-radius impact trees.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-3">

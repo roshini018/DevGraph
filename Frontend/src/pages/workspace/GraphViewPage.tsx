@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   ReactFlow,
   Background,
@@ -31,7 +31,7 @@ import {
   Maximize2,
   Focus,
 } from 'lucide-react';
-import { getGraph, getRepoStats, USE_MOCKS } from '../../api/client';
+import { getGraph, getRepoStats, isDemoRepo, USE_MOCKS } from '../../api/client';
 import type { RepoStats, GraphData } from '../../types/api';
 import { MOCK_FILES as MOCK_FILE_CONTENTS, MOCK_EDGES } from '../../mocks/repo';
 import { useAppStore } from '../../store/useAppStore';
@@ -145,16 +145,16 @@ const EDGE_COLORS: Record<string, { stroke: string; label: string }> = {
   unresolved:{ stroke: '#4b5563', label: '?' },        // gray
 };
 
-// ─── Layout constants ─────────────────────────────────────────────────────────
-const NODE_W = 240;
-const NODE_H_FILES   = 76;
-const NODE_H_SYMBOLS = 160;
-const GROUP_PAD_X    = 36;
-const GROUP_PAD_Y    = 60;   // top = header + padding
-const GROUP_GAP_X    = 100;  // horizontal gap between swimlanes
-const GROUP_GAP_Y    = 120;  // vertical gap between top row and tests row
-const NODE_SEP       = 48;   // horizontal gap between cards
-const RANK_SEP       = 72;   // vertical gap between cards
+// ─── Layout constants (spacious routing lanes to avoid edge/card clutter) ──────
+const NODE_W = 244;
+const NODE_H_FILES   = 78;
+const NODE_H_SYMBOLS = 166;
+const GROUP_PAD_X    = 40;
+const GROUP_PAD_Y    = 64;   // top = header + padding
+const GROUP_GAP_X    = 120;  // horizontal gap between swimlanes
+const GROUP_GAP_Y    = 130;  // vertical gap between top row and tests row
+const NODE_SEP       = 76;   // horizontal gap between cards
+const RANK_SEP       = 92;   // vertical gap between cards
 
 // ─── Custom zoom controls ─────────────────────────────────────────────────────
 function ZoomControls({ onFitView }: { onFitView: () => void }) {
@@ -236,6 +236,7 @@ interface HoveredEdgeInfo {
 // ─── Main inner component (needs ReactFlowProvider above it) ──────────────────
 const GraphViewInner: React.FC = () => {
   const navigate = useNavigate();
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
   const { fitView } = useReactFlow();
   const {
     setGraphSelection,
@@ -243,8 +244,11 @@ const GraphViewInner: React.FC = () => {
     selectedRepo,
   } = useAppStore();
 
-  const repoId = selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'default';
-  const repoDisplayName = selectedRepo?.repo_name || selectedRepo?.full_name || 'my-store';
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'default';
+  const repoDisplayName = selectedRepo?.repo_name || selectedRepo?.full_name || repoId || 'my-store';
+  const isMockDemo = isDemoRepo(repoId);
 
   const [viewMode, setViewMode]     = useState<'files' | 'symbols'>('files');
   const [loading, setLoading]       = useState(true);
@@ -284,13 +288,13 @@ const GraphViewInner: React.FC = () => {
   const [searchQuery, setSearchQuery]   = useState('');
 
   const [filters, setFilters] = useState<GraphFilterState>({
-    groupByFolder: true,
-    showIsolated: true,
+    groupByFolder: false,
+    showIsolated: false,
     showCalls: true,
     showImports: true,
     showInherits: true,
     showUnresolved: true,
-    selectedFilePaths: new Set(MOCK_FILE_CONTENTS.map(f => f.path)),
+    selectedFilePaths: new Set(),
   });
 
   const [selectedNodeId, setSelectedNodeId]         = useState<string | null>(null);
@@ -347,7 +351,7 @@ const GraphViewInner: React.FC = () => {
       }
     });
 
-    if (map.size === 0 && USE_MOCKS && (!selectedRepo || selectedRepo.repo_name === 'my-store' || selectedRepo.id === 'repo-1')) {
+    if (map.size === 0 && USE_MOCKS && isMockDemo) {
       MOCK_FILE_CONTENTS.forEach(f => {
         map.set(f.path, {
           path: f.path, name: f.path.split('/').pop() || f.path,
@@ -358,7 +362,7 @@ const GraphViewInner: React.FC = () => {
     }
 
     return Array.from(map.values());
-  }, [graphData.nodes, selectedRepo]);
+  }, [graphData.nodes, isMockDemo]);
 
   // ── Aggregate file-to-file edges ───────────────────────────────────────────
   const aggregatedEdges = useMemo(() => {
@@ -373,11 +377,15 @@ const GraphViewInner: React.FC = () => {
     const resolveToFile = (ref: string): string | null => {
       if (filePathsSet.has(ref)) return ref;
       if (nodeIdToFile[ref]) return nodeIdToFile[ref];
-      for (const f of activeFiles) if (ref.includes(f.path)) return f.path;
+      // Handle canonical Neo4j IDs like "owner/repo:path/to/file.py" or "...:file.py:function:foo"
+      const parts = ref.split(':');
+      if (parts.length >= 2 && filePathsSet.has(parts[1])) return parts[1];
       return null;
     };
 
     graphData.edges.forEach(e => {
+      // Structural DEFINES edges belong inside a file card, never as inter-file threads
+      if (e.kind === 'defines') return;
       const srcFile = resolveToFile(e.source);
       const tgtFile = resolveToFile(e.target);
       if (srcFile && tgtFile && srcFile !== tgtFile) {
@@ -386,13 +394,12 @@ const GraphViewInner: React.FC = () => {
         if (e.kind === 'calls') cur.calls++;
         else if (e.kind === 'imports') cur.imports++;
         else if (e.kind === 'inherits') cur.inherits++;
-        else cur.calls++;
         if (e.resolved === false) cur.unresolved++;
         edgeMap.set(key, cur);
       }
     });
 
-    if (edgeMap.size === 0 && USE_MOCKS && (!selectedRepo || selectedRepo.repo_name === 'my-store' || selectedRepo.id === 'repo-1')) {
+    if (edgeMap.size === 0 && USE_MOCKS && isMockDemo) {
       const symbolToFile: Record<string, string> = {};
       MOCK_FILE_CONTENTS.forEach(f => f.symbols?.forEach(s => { symbolToFile[s] = f.path; }));
       MOCK_EDGES.forEach(e => {
@@ -411,7 +418,7 @@ const GraphViewInner: React.FC = () => {
     }
 
     return Array.from(edgeMap.values());
-  }, [graphData.nodes, graphData.edges, activeFiles, selectedRepo]);
+  }, [graphData.nodes, graphData.edges, activeFiles, isMockDemo]);
 
   // ── Connection counts per file ─────────────────────────────────────────────
   const connectionCounts = useMemo(() => {
@@ -462,6 +469,15 @@ const GraphViewInner: React.FC = () => {
 
     let visibleFiles = activeFiles.filter(f => activePaths.has(f.path));
 
+    const trimmedSearch = searchQuery.trim().toLowerCase();
+    if (trimmedSearch) {
+      visibleFiles = visibleFiles.filter(
+        f =>
+          f.path.toLowerCase().includes(trimmedSearch) ||
+          f.symbols.some(s => s.name.toLowerCase().includes(trimmedSearch))
+      );
+    }
+
     // Focus mode: only connected nodes
     if (focusTarget) {
       const fp = new Set<string>([focusTarget]);
@@ -472,10 +488,13 @@ const GraphViewInner: React.FC = () => {
       visibleFiles = visibleFiles.filter(f => fp.has(f.path));
     }
 
-    if (!filters.showIsolated) {
+    if (!filters.showIsolated && aggregatedEdges.length > 0 && !trimmedSearch) {
       const connected = new Set<string>();
       aggregatedEdges.forEach(e => { connected.add(e.source); connected.add(e.target); });
-      visibleFiles = visibleFiles.filter(f => connected.has(f.path));
+      const connectedVisible = visibleFiles.filter(f => connected.has(f.path));
+      if (connectedVisible.length > 0) {
+        visibleFiles = connectedVisible;
+      }
     }
 
     const newNodes: Node[] = [];
@@ -643,7 +662,7 @@ const GraphViewInner: React.FC = () => {
         });
       } else {
         const g = new dagre.graphlib.Graph();
-        g.setGraph({ rankdir: 'LR', nodesep: NODE_SEP * 1.5, ranksep: RANK_SEP * 1.5, marginx: 60, marginy: 60 });
+        g.setGraph({ rankdir: 'LR', nodesep: NODE_SEP, ranksep: 165, edgesep: 32, marginx: 60, marginy: 60 });
         g.setDefaultEdgeLabel(() => ({}));
         visibleFiles.forEach(f => g.setNode(f.path, { width: NODE_W, height: nodeH }));
         aggregatedEdges.forEach(e => {
@@ -702,10 +721,10 @@ const GraphViewInner: React.FC = () => {
       // Pick primary type for color
       const primaryType = hasCalls ? 'calls' : hasImports ? 'imports' : hasInherits ? 'inherits' : 'unresolved';
       const edgeMeta = EDGE_COLORS[primaryType];
-      const strokeColor = isEdgeActive ? edgeMeta.stroke : edgeMeta.stroke + 'b0';
+      const strokeColor = isEdgeActive ? edgeMeta.stroke : edgeMeta.stroke + '90';
 
-      const strokeW = isHovered ? 3 : isEdgeActive ? 2.5 : 1.75;
-      const opacity = selectedNodeId && !isEdgeActive ? 0.15 : 1;
+      const strokeW = isHovered ? 2.8 : isEdgeActive ? 2.4 : 1.4;
+      const opacity = selectedNodeId ? (isEdgeActive ? 1 : 0.12) : 0.65;
 
       // Determine optimal anchor handles based on relative geometry
       const srcPos = nodePositionMap[e.source];
@@ -783,7 +802,7 @@ const GraphViewInner: React.FC = () => {
     setNodes(newNodes);
     setEdges(newEdges);
   }, [
-    viewMode, filters, focusTarget, focusDirection,
+    viewMode, filters, searchQuery, focusTarget, focusDirection,
     selectedNodeId, selectedNodeIds, neighborSet,
     aggregatedEdges, activeFiles, connectionCounts,
     hoveredEdge?.edgeId,
@@ -921,15 +940,15 @@ const GraphViewInner: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col h-full bg-[#080d14] overflow-hidden select-none relative font-sans">
       {/* ── Top header ──────────────────────────────────────────────────────── */}
-      <div className="h-12 px-4 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between shrink-0 z-20 backdrop-blur-sm">
-        <div className="flex items-center gap-3">
-          <div className="flex items-baseline gap-2">
+      <div className="min-h-12 py-1.5 px-4 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap shrink-0 z-20 backdrop-blur-sm">
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-baseline gap-2 whitespace-nowrap">
             <h1 className="text-sm font-semibold text-slate-100 tracking-tight">Graph</h1>
             <span className="text-xs font-mono text-slate-500">
               ({activeFiles.length} files · {stats?.edges_count ?? aggregatedEdges.length} edges)
             </span>
           </div>
-          <div className="pl-2">
+          <div className="pl-1 flex items-center gap-2">
             <SegmentedControl
               options={[
                 { value: 'files',   label: 'Files',              icon: <Layers className="w-3.5 h-3.5" /> },
@@ -937,6 +956,15 @@ const GraphViewInner: React.FC = () => {
               ]}
               value={viewMode}
               onChange={val => setViewMode(val as 'files' | 'symbols')}
+              size="sm"
+            />
+            <SegmentedControl
+              options={[
+                { value: 'dagre', label: 'Clean Flow' },
+                { value: 'lanes', label: 'Swimlanes' },
+              ]}
+              value={filters.groupByFolder ? 'lanes' : 'dagre'}
+              onChange={val => setFilters(prev => ({ ...prev, groupByFolder: val === 'lanes' }))}
               size="sm"
             />
           </div>
@@ -954,7 +982,7 @@ const GraphViewInner: React.FC = () => {
             </div>
           ) : (
             stats && (
-              <div className="hidden sm:flex items-center gap-2 font-mono text-xs">
+              <div className="hidden xl:flex items-center gap-2 font-mono text-xs whitespace-nowrap">
                 <Badge variant="default">{stats.symbols_count} symbols</Badge>
                 <Badge variant="default">{stats.edges_count} edges</Badge>
                 <Badge variant="warning">{stats.unresolved_edges_count} unresolved</Badge>
@@ -1085,7 +1113,7 @@ const GraphViewInner: React.FC = () => {
             minZoom={0.1}
             maxZoom={3}
             fitView
-            fitViewOptions={{ padding: 0.12 }}
+            fitViewOptions={{ padding: 0.2 }}
             proOptions={{ hideAttribution: true }}
             className="bg-[#080d14]"
           >
@@ -1096,17 +1124,18 @@ const GraphViewInner: React.FC = () => {
               variant={BackgroundVariant.Dots}
             />
             <MiniMap
+              bgColor="#0f172a"
               nodeColor={n => {
                 if (n.id === selectedNodeId) return '#6366f1';
                 if (n.type === 'swimlaneGroup') return '#1e293b';
                 return '#334155';
               }}
               maskColor="rgba(8,13,20,0.85)"
-              className="!bottom-20 !right-6 !bg-slate-900 !border !border-slate-700/60 !rounded-xl !w-40 !h-28 !overflow-hidden !shadow-xl"
+              className="!bottom-16 !right-5 !bg-slate-900 !border !border-slate-700/60 !rounded-xl !w-40 !h-28 !overflow-hidden !shadow-xl"
             />
 
             {/* Custom zoom controls */}
-            <ZoomControls onFitView={() => fitView({ padding: 0.12, duration: 400 })} />
+            <ZoomControls onFitView={() => fitView({ padding: 0.2, duration: 400 })} />
 
             {/* Legend */}
             <GraphLegend />

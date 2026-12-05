@@ -17,11 +17,15 @@ AI-powered codebase intelligence using knowledge graphs, hybrid retrieval, and e
    ```bash
    python3 -m venv .venv
    source .venv/bin/activate
+   or
+   .\.venv\Scripts\Activate.ps1
    ```
 
 3. Install dependencies (use `requirements-dev.txt` for development & testing):
    ```bash
    pip install -r requirements-dev.txt
+   or
+   python -m pip install -r requirements.txt
    ```
 
 4. Configure environment variables:

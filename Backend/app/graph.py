@@ -347,6 +347,11 @@ async def ingest_repository_graph(
     chunks_batch = []
     calls_batch = []
 
+    # Symbol lookup tables for accurate intra-file AND cross-file CALLS resolution
+    symbol_lookup_by_file: dict[str, dict[str, str]] = {}
+    imported_files_by_file: dict[str, list[str]] = {}
+    global_symbol_candidates: dict[str, list[str]] = {}
+
     for file_res in parsed_files:
         clean_path = file_res.path.strip().lstrip("/")
         if not clean_path:
@@ -368,7 +373,8 @@ async def ingest_repository_graph(
         })
         files_indexed += 1
 
-        file_func_names = set()
+        file_sym_map: dict[str, str] = {}
+        file_imports: list[str] = []
 
         for sym in file_res.symbols:
             total_symbols += 1
@@ -385,6 +391,8 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
+                file_sym_map.setdefault(sym.name, class_id)
+                global_symbol_candidates.setdefault(sym.name, []).append(class_id)
             elif sym.kind == "method":
                 parent_cls = sym.parent or "anonymous"
                 class_id = f"{file_id}:class:{parent_cls}"
@@ -402,7 +410,8 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
-                file_func_names.add(sym.name)
+                file_sym_map.setdefault(sym.name, method_id)
+                global_symbol_candidates.setdefault(sym.name, []).append(method_id)
             elif sym.kind == "function":
                 func_id = f"{file_id}:function:{sym.name}"
                 functions_batch.append({
@@ -416,7 +425,8 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
-                file_func_names.add(sym.name)
+                file_sym_map[sym.name] = func_id
+                global_symbol_candidates.setdefault(sym.name, []).append(func_id)
             elif sym.kind == "interface":
                 iface_id = f"{file_id}:interface:{sym.name}"
                 interfaces_batch.append({
@@ -443,12 +453,16 @@ async def ingest_repository_graph(
                 # Inter-file import dependency resolution
                 target_file = resolve_import_target(sym.signature or sym.name, clean_path, all_file_paths)
                 if target_file and target_file != clean_path:
+                    file_imports.append(target_file)
                     file_imports_batch.append({
                         "source_id": file_id,
                         "target_id": f"{repo_id}:{target_file}",
                         "repo_id": repo_id,
                         "line": sym.start_line,
                     })
+
+        symbol_lookup_by_file[clean_path] = file_sym_map
+        imported_files_by_file[clean_path] = file_imports
 
         for chk in file_res.chunks:
             total_chunks += 1
@@ -466,18 +480,43 @@ async def ingest_repository_graph(
                 "token_count": chk.token_count,
             })
 
-        # Reliable intra-file CALLS resolution
-        if file_contents and clean_path in file_contents and file_func_names:
-            content_str = file_contents[clean_path]
-            raw_calls = extract_reliable_calls(content_str, clean_path, file_func_names)
+    # Second pass: Resolve intra-file AND cross-file CALLS relationships accurately
+    unambiguous_globals = {
+        name: ids[0]
+        for name, ids in global_symbol_candidates.items()
+        if len(ids) == 1 and name not in ("__init__", "get", "set", "run", "main", "index")
+    }
+    if file_contents:
+        for file_res in parsed_files:
+            clean_path = file_res.path.strip().lstrip("/")
+            if not clean_path or clean_path not in file_contents:
+                continue
+
+            local_syms = symbol_lookup_by_file.get(clean_path, {})
+            if not local_syms:
+                continue
+
+            # Candidate resolution priority: 1) local file -> 2) imported files -> 3) unique repo-wide symbol
+            callee_map: dict[str, str] = dict(unambiguous_globals)
+            for imp_path in imported_files_by_file.get(clean_path, []):
+                for sym_name, sym_id in symbol_lookup_by_file.get(imp_path, {}).items():
+                    callee_map[sym_name] = sym_id
+            for sym_name, sym_id in local_syms.items():
+                callee_map[sym_name] = sym_id
+
+            raw_calls = extract_reliable_calls(
+                file_contents[clean_path], clean_path, set(callee_map.keys())
+            )
             for c in raw_calls:
-                calls_batch.append({
-                    "file_id": file_id,
-                    "repo_id": repo_id,
-                    "caller_name": c["caller"],
-                    "callee_name": c["callee"],
-                    "line": c["line"],
-                })
+                caller_id = local_syms.get(c["caller"])
+                callee_id = callee_map.get(c["callee"])
+                if caller_id and callee_id and caller_id != callee_id:
+                    calls_batch.append({
+                        "repo_id": repo_id,
+                        "caller_id": caller_id,
+                        "callee_id": callee_id,
+                        "line": c["line"],
+                    })
 
     # 4. Execute Parameterized Batch Merges in Transaction
     async with driver.session(**kwargs) as session:
@@ -650,36 +689,15 @@ async def ingest_repository_graph(
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Reliable CALLS Relationships
+        # Reliable CALLS Relationships (Functions, Methods, and Cross-File Classes)
         if calls_batch:
-            calls_query = """
-            UNWIND $calls AS c
-            MATCH (caller {repo_id: c.repo_id})
-            WHERE (caller:Function OR caller:Method) AND caller.file_path ENDS WITH c.file_id
-               OR (caller:Function AND caller.id STARTS WITH c.file_id AND caller.name = c.caller_name)
-               OR (caller:Method AND caller.id STARTS WITH c.file_id AND caller.name = c.caller_name)
-            MATCH (callee {repo_id: c.repo_id})
-            WHERE (callee:Function AND callee.id STARTS WITH c.file_id AND callee.name = c.callee_name)
-               OR (callee:Method AND callee.id STARTS WITH c.file_id AND callee.name = c.callee_name)
-            MERGE (caller)-[rel:CALLS {line: c.line}]->(callee)
-            """
-            # Direct exact caller/callee ID matching
-            exact_calls = []
-            for item in calls_batch:
-                f_id = item["file_id"]
-                exact_calls.append({
-                    "repo_id": item["repo_id"],
-                    "caller_id": f"{f_id}:function:{item['caller_name']}",
-                    "callee_id": f"{f_id}:function:{item['callee_name']}",
-                    "line": item["line"],
-                })
             exact_calls_query = """
             UNWIND $exact_calls AS call
-            MATCH (caller:Function {id: call.caller_id})
-            MATCH (callee:Function {id: call.callee_id})
+            MATCH (caller {id: call.caller_id})
+            MATCH (callee {id: call.callee_id})
             MERGE (caller)-[rel:CALLS {line: call.line}]->(callee)
             """
-            res = await session.run(exact_calls_query, {"exact_calls": exact_calls})
+            res = await session.run(exact_calls_query, {"exact_calls": calls_batch})
             s = await res.consume()
             relationships_created += s.counters.relationships_created
 

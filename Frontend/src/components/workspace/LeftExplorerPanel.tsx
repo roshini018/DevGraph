@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Folder,
   FolderOpen,
@@ -16,7 +16,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { getFileTree } from '../../api/client';
+import { getFileTree, isDemoRepo } from '../../api/client';
 import type { TreeNode } from '../../types/api';
 import { Tooltip } from '../ui/Tooltip';
 import { Button } from '../ui/Button';
@@ -68,8 +68,11 @@ export const LeftExplorerPanel: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
-  const repoId = selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
-  const isMockDemo = repoId === 'my-store' || repoId === 'repo-1' || repoId === 'default';
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
+  const isMockDemo = isDemoRepo(repoId);
 
   useEffect(() => {
     let isMounted = true;

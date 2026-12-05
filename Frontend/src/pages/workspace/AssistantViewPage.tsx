@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Sparkles,
   Plus,
@@ -14,7 +14,8 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { ask } from '../../api/client';
+import { ask, getRepoStats, isDemoRepo } from '../../api/client';
+import type { RepoStats } from '../../types/api';
 import { Button } from '../../components/ui/Button';
 import { EvidenceCard } from '../../components/ui/EvidenceCard';
 import { Badge } from '../../components/ui/Badge';
@@ -82,8 +83,64 @@ export const AssistantViewPage: React.FC = () => {
     selectedRepo,
   } = useAppStore();
 
-  const repoId = selectedRepo?.repo_name || 'my-store';
-  const repoName = selectedRepo?.full_name || 'acme/my-store';
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
+  const repoName = isDemoRepo(repoId) ? (selectedRepo?.full_name || 'acme/my-store') : repoId;
+  const isMockDemo = isDemoRepo(repoId);
+
+  const [stats, setStats] = useState<RepoStats | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    getRepoStats(repoId).then(s => {
+      if (mounted) setStats(s);
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [repoId]);
+
+  const suggestedPrompts = React.useMemo(() => {
+    if (isMockDemo) return FIVE_SUGGESTED_PROMPTS;
+    return [
+      {
+        id: 'p1',
+        title: `Explain the architecture of ${repoName}`,
+        query: `Explain the architecture and main entry point of ${repoName}`,
+        desc: 'Trace main components, application initialization, and key modules',
+        category: 'Architecture',
+      },
+      {
+        id: 'p2',
+        title: 'How are modules connected?',
+        query: `What are the main imports and cross-file dependencies in ${repoName}?`,
+        desc: 'Inspect module imports and inter-file relationships from Neo4j',
+        category: 'Dependencies',
+      },
+      {
+        id: 'p3',
+        title: 'List key classes and functions',
+        query: `List and explain the key classes and core functions defined in ${repoName}`,
+        desc: 'Catalog extracted AST symbols and their responsibilities',
+        category: 'Symbols',
+      },
+      {
+        id: 'p4',
+        title: 'Trace core execution flow',
+        query: `How does the main execution or request handling flow work in ${repoName}?`,
+        desc: 'Follow the call graph path across functions and methods',
+        category: 'Flow Trace',
+      },
+      {
+        id: 'p5',
+        title: 'What breaks if core functions change?',
+        query: `What is the blast radius if core functions in ${repoName} are modified?`,
+        desc: 'Analyze upstream callers and impacted modules',
+        category: 'Blast Radius',
+      },
+    ];
+  }, [isMockDemo, repoName]);
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -164,10 +221,14 @@ export const AssistantViewPage: React.FC = () => {
                 <span>main</span>
               </span>
               <span>•</span>
-              <span>Python 3.11</span>
+              <span>{stats?.languages?.[0] || 'Multi-language AST'}</span>
             </div>
             <div className="text-[11px] text-muted font-mono pt-1">
-              16 files • 54 symbols • 90 edges
+              {stats
+                ? `${stats.files_count} files • ${stats.symbols_count} symbols • ${stats.edges_count} edges`
+                : isMockDemo
+                ? '16 files • 54 symbols • 90 edges'
+                : 'Loading graph stats...'}
             </div>
           </div>
 
@@ -244,7 +305,7 @@ export const AssistantViewPage: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5">
-                    {FIVE_SUGGESTED_PROMPTS.map(p => (
+                    {suggestedPrompts.map(p => (
                       <div
                         key={p.id}
                         onClick={() => handleAsk(p.query)}

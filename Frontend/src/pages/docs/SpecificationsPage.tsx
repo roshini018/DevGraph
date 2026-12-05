@@ -14,43 +14,87 @@ import { Badge } from '../../components/ui/Badge';
 interface LanguageEntry {
   language: string;
   extensions: string;
-  status: 'supported' | 'planned';
+  status: 'supported' | 'recognized';
   parserNotes: string;
 }
 
 const languages: LanguageEntry[] = [
   {
     language: 'Python',
-    extensions: '.py',
+    extensions: '.py, .pyi, .pyw',
     status: 'supported',
     parserNotes:
-      'Full AST parsing — functions, classes, methods, decorators, import resolution, and cross-file dependency tracking.',
+      'Full Tree-sitter AST parsing — functions, async functions, classes, methods, docstrings, import resolution, CodeChunks, and CALLS edges.',
   },
   {
     language: 'JavaScript',
-    extensions: '.js, .jsx',
-    status: 'planned',
+    extensions: '.js, .jsx, .mjs, .cjs',
+    status: 'supported',
     parserNotes:
-      'Planned Tree-sitter grammar for ES6+ modules, CommonJS, and JSX component analysis.',
+      'Full Tree-sitter AST parsing — ES6+ & CommonJS functions, arrow functions, classes, methods, import/require() resolution, and calls.',
   },
   {
     language: 'TypeScript',
-    extensions: '.ts, .tsx',
-    status: 'planned',
+    extensions: '.ts, .mts, .cts',
+    status: 'supported',
     parserNotes:
-      'Planned Tree-sitter grammar for TypeScript modules with type-aware symbol extraction.',
+      'Full Tree-sitter AST parsing — typed functions, classes, methods, interface declarations, aliased imports (@/ / ~), and calls.',
+  },
+  {
+    language: 'TypeScript (TSX)',
+    extensions: '.tsx',
+    status: 'supported',
+    parserNotes:
+      'Full Tree-sitter TSX AST parsing — React functional/class components, props interfaces, hooks, and cross-file dependency edges.',
   },
   {
     language: 'Go',
     extensions: '.go',
-    status: 'planned',
-    parserNotes: 'Planned package-level analysis with Go module import resolution.',
+    status: 'recognized',
+    parserNotes:
+      'Recognized in repository explorer & code viewer; Tree-sitter Go AST graph grammar planned.',
+  },
+  {
+    language: 'Rust',
+    extensions: '.rs',
+    status: 'recognized',
+    parserNotes:
+      'Recognized in repository explorer & code viewer; Tree-sitter Rust AST graph grammar planned.',
   },
   {
     language: 'Java',
     extensions: '.java',
-    status: 'planned',
-    parserNotes: 'Planned class-level dependency analysis with package imports.',
+    status: 'recognized',
+    parserNotes:
+      'Recognized in repository explorer & code viewer; Tree-sitter Java AST graph grammar planned.',
+  },
+  {
+    language: 'C / C++',
+    extensions: '.c, .h, .cpp, .cc, .hpp',
+    status: 'recognized',
+    parserNotes:
+      'Recognized in repository explorer & code viewer; Tree-sitter C/C++ AST graph grammar planned.',
+  },
+  {
+    language: 'Shell & SQL',
+    extensions: '.sh, .bash, .sql',
+    status: 'recognized',
+    parserNotes:
+      'Recognized by extension in repository file tree and code viewer.',
+  },
+  {
+    language: 'Web Markup & Styles',
+    extensions: '.html, .htm, .css, .scss',
+    status: 'recognized',
+    parserNotes:
+      'Recognized by extension in repository file tree and code viewer.',
+  },
+  {
+    language: 'Config, Data & Docs',
+    extensions: '.json, .yaml, .yml, .toml, .xml, .md, .txt',
+    status: 'recognized',
+    parserNotes:
+      'Recognized by extension in repository file tree and code viewer; binary assets are automatically skipped.',
   },
 ];
 
@@ -62,10 +106,22 @@ interface LimitEntry {
 
 const limits: LimitEntry[] = [
   {
-    category: 'Files per repository',
-    limit: 'Up to 500 .py files',
+    category: 'AST-supported languages',
+    limit: '4 Tree-sitter grammars (11 extensions)',
     notes:
-      'The current demo indexes 16 Python files. Production limits will be determined by the Neo4j and Qdrant backend capacity.',
+      'Python (.py, .pyi, .pyw), JavaScript (.js, .jsx, .mjs, .cjs), TypeScript (.ts, .mts, .cts), and TSX (.tsx) produce full Neo4j symbols and CodeChunks.',
+  },
+  {
+    category: 'Recognized explorer languages',
+    limit: '17 languages / formats (27 extensions)',
+    notes:
+      'Includes Go, Rust, Java, C, C++, Shell, SQL, HTML, CSS, SCSS, JSON, YAML, TOML, XML, Markdown, and Plain Text alongside the 4 AST-parsed grammars.',
+  },
+  {
+    category: 'Files per repository',
+    limit: 'Up to 500 files (default batch: 50)',
+    notes:
+      'Configurable via max_files (1–500) on /graph/index with representative directory sampling across modules.',
   },
   {
     category: 'Branch scope',
@@ -74,16 +130,10 @@ const limits: LimitEntry[] = [
       'Indexing runs against the repository\'s default branch (main or master). Multi-branch analysis is not yet supported.',
   },
   {
-    category: 'File size',
-    limit: 'No hard limit (demo)',
-    notes:
-      'In the demo, all files are loaded in-memory. Production will apply per-file byte limits for parsing stability.',
-  },
-  {
     category: 'Symbols per file',
     limit: 'Unlimited',
     notes:
-      'The AST parser extracts all top-level and nested symbols. Deeply nested closures may be flattened.',
+      'The Tree-sitter AST parser extracts all top-level and class-scoped symbols with start/end line and column ranges.',
   },
   {
     category: 'Graph depth',
@@ -91,22 +141,14 @@ const limits: LimitEntry[] = [
     notes:
       'Impact analysis supports 1, 2, or 3 hops of transitive dependency traversal.',
   },
-  {
-    category: 'AI questions',
-    limit: '5 keyword-matched (demo)',
-    notes:
-      'The demo AI assistant handles 5 predefined questions. Unrecognized questions return an unverified response.',
-  },
 ];
 
 const knownLimitations = [
-  'Only Python (.py) files are parsed in the current version. All other file types are shown as "Not analyzed".',
-  'Dynamic imports (e.g., importlib) and runtime-generated code are not detected by static AST parsing.',
-  'Circular dependencies are detected but may produce redundant entries in deep impact analysis.',
-  'The AI assistant uses keyword matching, not a real LLM. Answers are hardcoded for 5 demo questions.',
-  'OAuth flow is simulated — no real GitHub tokens are exchanged in the demo.',
-  'Repository data is mocked. The demo uses a fixed "acme/my-store" repository with pre-built AST data.',
-  'Decorators are tracked as metadata but not yet used for framework-specific relationship inference.',
+  'Full Tree-sitter AST graph extraction currently covers Python, JavaScript, TypeScript, and TSX; the other 13 recognized languages are viewable in the code explorer without AST symbol graphs yet.',
+  'Dynamic imports (e.g., importlib or computed require()) and runtime-generated code are not resolved by static AST parsing.',
+  'Circular dependencies are detected cleanly, though deep multi-hop graphs may truncate past 1,000 visualization edges.',
+  'Qdrant vector indexing and BM25 hybrid retrieval are configured in the backend architecture while the workspace currently ships with deterministic/demo Q&A responses.',
+  'Decorators are extracted in symbol signatures/metadata but are not yet used for framework-specific dependency inference.',
 ];
 
 const errorHandling = [
@@ -180,9 +222,14 @@ export const SpecificationsPage: React.FC = () => {
 
         {/* Supported Languages */}
         <section className="space-y-4">
-          <h2 className="text-xl font-semibold text-text tracking-tight">
-            Language support
-          </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 className="text-xl font-semibold text-text tracking-tight">
+              Language support
+            </h2>
+            <span className="text-xs font-mono text-green-bright">
+              4 AST grammars (11 extensions) · 17 recognized formats (27 extensions)
+            </span>
+          </div>
           <div className="rounded-lg border border-line bg-surface overflow-hidden">
             <table className="w-full text-left text-sm">
               <thead>
@@ -212,7 +259,7 @@ export const SpecificationsPage: React.FC = () => {
                       <Badge
                         variant={lang.status === 'supported' ? 'green' : 'neutral'}
                       >
-                        {lang.status === 'supported' ? 'Supported' : 'Planned'}
+                        {lang.status === 'supported' ? 'AST Supported' : 'Recognized'}
                       </Badge>
                     </td>
                     <td className="px-5 py-3 text-subtle text-xs leading-relaxed hidden md:table-cell">
@@ -303,7 +350,7 @@ export const SpecificationsPage: React.FC = () => {
               to="/docs/architecture"
               className="flex items-center justify-between px-4 py-3 rounded-lg border border-line bg-raised hover:border-line-strong transition-colors group"
             >
-              <span className="text-sm text-text">View architecture</span>
+              <span className="text-sm text-text">Architecture &amp; Base Paper Comparison</span>
               <ExternalLink className="w-3.5 h-3.5 text-muted group-hover:text-green-bright transition-colors" />
             </Link>
           </div>

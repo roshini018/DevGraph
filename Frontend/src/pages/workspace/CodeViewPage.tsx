@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   X,
   FileCode,
@@ -14,8 +14,8 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { getFile } from '../../api/client';
-import type { FileContent } from '../../types/api';
+import { getFile, getGraph, isDemoRepo } from '../../api/client';
+import type { FileContent, GraphNode, GraphEdge } from '../../types/api';
 import { MOCK_SYMBOLS } from '../../mocks/repo';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -121,9 +121,28 @@ export const CodeViewPage: React.FC = () => {
   // _resolve_public_repo understands owner/repo slugs natively.  Numeric GitHub
   // IDs (which selectedRepo.id previously held for OAuth repos) are NOT
   // resolvable by the backend and produced 404 errors.
-  const repoId = selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
-  const orgName = selectedRepo?.full_name?.split('/')[0] || 'acme';
-  const isMockDemo = repoId === 'my-store' || repoId === 'repo-1' || repoId === 'default';
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
+  const orgName = repoId.includes('/') ? repoId.split('/')[0] : (selectedRepo?.full_name?.split('/')[0] || 'acme');
+  const isMockDemo = isDemoRepo(repoId);
+
+  const [graphData, setGraphData] = useState<{ nodes: GraphNode[]; edges: GraphEdge[] }>({ nodes: [], edges: [] });
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!isMockDemo && repoId) {
+      getGraph(repoId, 'symbol')
+        .then(res => {
+          if (isMounted) setGraphData(res);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, [repoId, isMockDemo]);
 
   const [fileData, setFileData] = useState<FileContent | null>(null);
   const [loading, setLoading] = useState(false);
@@ -325,15 +344,76 @@ export const CodeViewPage: React.FC = () => {
     );
   };
 
-  // Check if line defines a function
+  // Check if line defines a function/class/method
   const getFunctionAtLine = (lineNum: number) => {
-    if (!isMockDemo) return null;
-    const sym = MOCK_SYMBOLS.find(
-      s => s.file === activeFile && (s.kind === 'function' || s.kind === 'method') && s.start_line === lineNum
+    if (isMockDemo) {
+      const sym = MOCK_SYMBOLS.find(
+        s => s.file === activeFile && (s.kind === 'function' || s.kind === 'method') && s.start_line === lineNum
+      );
+      if (!sym) return null;
+      return { name: sym.label, kind: sym.kind, start_line: sym.start_line || lineNum };
+    }
+    const sym = graphData.nodes.find(
+      n => n.file === activeFile && (n.kind === 'function' || n.kind === 'method' || n.kind === 'class') && n.start_line === lineNum
     );
     if (!sym) return null;
     return { name: sym.label, kind: sym.kind, start_line: sym.start_line || lineNum };
   };
+
+  // Active function relations (mock for demo, live Neo4j graph for real repos)
+  // Must remain unconditionally called before any early return (Rules of Hooks).
+  const currentRelations = useMemo<SymbolGraphRelations>(() => {
+    if (isMockDemo) {
+      return (
+        SYMBOL_RELATIONS[activeFunctionSymbol] || {
+          callers: [],
+          callees: [],
+          unresolved: [],
+        }
+      );
+    }
+
+    const activeNode = graphData.nodes.find(
+      n =>
+        n.label === activeFunctionSymbol &&
+        (!activeFile || n.file === activeFile) &&
+        n.kind !== 'file'
+    ) || graphData.nodes.find(n => n.file === activeFile && n.kind === 'file');
+
+    if (!activeNode) {
+      return { callers: [], callees: [], unresolved: [] };
+    }
+
+    const nodeMap = new Map(graphData.nodes.map(n => [n.id, n]));
+    const callers: RelationInfo[] = [];
+    const callees: RelationInfo[] = [];
+
+    for (const edge of graphData.edges) {
+      if (edge.target === activeNode.id && edge.kind !== 'defines') {
+        const src = nodeMap.get(edge.source);
+        if (src) {
+          callers.push({
+            symbol: src.label,
+            file: src.file || '',
+            line: edge.line || src.start_line || 1,
+            kind: 'called_by',
+          });
+        }
+      } else if (edge.source === activeNode.id && edge.kind !== 'defines') {
+        const tgt = nodeMap.get(edge.target);
+        if (tgt) {
+          callees.push({
+            symbol: tgt.label,
+            file: tgt.file || '',
+            line: edge.line || tgt.start_line || 1,
+            kind: edge.kind === 'imports' ? 'imports' : edge.kind === 'inherits' ? 'inherits' : 'calls',
+          });
+        }
+      }
+    }
+
+    return { callers, callees, unresolved: [] };
+  }, [isMockDemo, activeFunctionSymbol, activeFile, graphData.nodes, graphData.edges]);
 
   // State: No file open
   if (openTabs.length === 0 || !activeFile) {
@@ -383,14 +463,6 @@ export const CodeViewPage: React.FC = () => {
   const lines = fileData?.content ? fileData.content.split('\n') : [];
   const fileName = activeFile.split('/').pop() || activeFile;
   const isFileTooLarge = (fileData?.size_bytes || 0) > 100000 || lines.length > 2000;
-
-  // Active function relations
-  const currentRelations =
-    SYMBOL_RELATIONS[activeFunctionSymbol] || {
-      callers: [],
-      callees: [],
-      unresolved: [],
-    };
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-ide text-text font-sans select-none relative">

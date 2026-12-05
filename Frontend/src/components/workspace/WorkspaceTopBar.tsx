@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import {
   Search,
   Sparkles,
   GitBranch,
   LogOut,
   ChevronDown,
+  BookOpen,
+  Code2,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { StatusDot } from '../ui/StatusDot';
@@ -41,25 +43,39 @@ export const WorkspaceTopBar: React.FC = () => {
     }
   }, [avatarMenuOpen]);
 
-  const repoSlug = selectedRepo?.full_name
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
+  const decodedRepoId = routeRepoId ? decodeURIComponent(routeRepoId) : '';
+  const repoSlug = decodedRepoId
+    ? encodeURIComponent(decodedRepoId)
+    : selectedRepo?.full_name
     ? encodeURIComponent(selectedRepo.full_name)
     : (selectedRepo?.repo_name || 'my-store');
-  const orgName = selectedRepo?.full_name?.split('/')[0] || 'acme';
-  const repoName = selectedRepo?.repo_name || selectedRepo?.full_name?.split('/')[1] || 'my-store';
+  const orgName = decodedRepoId.includes('/')
+    ? decodedRepoId.split('/')[0]
+    : selectedRepo?.full_name?.split('/')[0] || 'acme';
+  const repoName = decodedRepoId.includes('/')
+    ? decodedRepoId.split('/')[1]
+    : (selectedRepo?.repo_name || selectedRepo?.full_name?.split('/')[1] || 'my-store');
 
   // Determine current active view tab
   const currentPath = location.pathname;
-  let activeTab: 'code' | 'graph' | 'impact' = 'code';
+  let activeTab: 'code' | 'graph' | 'impact' | 'connections' | 'pr-review' = 'code';
   if (currentPath.includes('/graph')) {
     activeTab = 'graph';
   } else if (currentPath.includes('/impact')) {
     activeTab = 'impact';
+  } else if (currentPath.includes('/connections')) {
+    activeTab = 'connections';
+  } else if (currentPath.includes('/pr-review')) {
+    activeTab = 'pr-review';
   }
 
-  const handleTabClick = (tab: 'code' | 'graph' | 'impact') => {
+  const handleTabClick = (tab: 'code' | 'graph' | 'impact' | 'connections' | 'pr-review') => {
     if (tab === 'code') navigate(`/w/${repoSlug}`);
     else if (tab === 'graph') navigate(`/w/${repoSlug}/graph`);
     else if (tab === 'impact') navigate(`/w/${repoSlug}/impact`);
+    else if (tab === 'connections') navigate(`/w/${repoSlug}/connections`);
+    else if (tab === 'pr-review') navigate(`/w/${repoSlug}/pr-review`);
   };
 
   const handleDisconnect = () => {
@@ -139,7 +155,7 @@ export const WorkspaceTopBar: React.FC = () => {
               role="tab"
               aria-selected={activeTab === 'code'}
               onClick={() => handleTabClick('code')}
-              className={`relative h-full flex items-center px-3.5 text-xs font-medium transition-colors cursor-pointer ${activeTab === 'code' ? 'text-text' : 'text-muted hover:text-text'
+              className={`relative h-full flex items-center px-3.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${activeTab === 'code' ? 'text-text' : 'text-muted hover:text-text'
                 }`}
             >
               <span>Code</span>
@@ -157,7 +173,7 @@ export const WorkspaceTopBar: React.FC = () => {
               role="tab"
               aria-selected={activeTab === 'graph'}
               onClick={() => handleTabClick('graph')}
-              className={`relative h-full flex items-center px-3.5 text-xs font-medium transition-colors cursor-pointer ${activeTab === 'graph' ? 'text-text' : 'text-muted hover:text-text'
+              className={`relative h-full flex items-center px-3.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${activeTab === 'graph' ? 'text-text' : 'text-muted hover:text-text'
                 }`}
             >
               <span>Graph</span>
@@ -175,7 +191,7 @@ export const WorkspaceTopBar: React.FC = () => {
               role="tab"
               aria-selected={activeTab === 'impact'}
               onClick={() => handleTabClick('impact')}
-              className={`relative h-full flex items-center px-3.5 text-xs font-medium transition-colors cursor-pointer ${activeTab === 'impact' ? 'text-text' : 'text-muted hover:text-text'
+              className={`relative h-full flex items-center px-3.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${activeTab === 'impact' ? 'text-text' : 'text-muted hover:text-text'
                 }`}
             >
               <span>Impact</span>
@@ -187,18 +203,41 @@ export const WorkspaceTopBar: React.FC = () => {
               )}
             </button>
 
-            {/* PR Review Tab (disabled, tooltip 'Coming soon') */}
-            <Tooltip content="Coming soon" side="bottom">
-              <button
-                type="button"
-                role="tab"
-                aria-disabled="true"
-                disabled
-                className="h-full flex items-center px-3.5 text-xs font-medium text-subtle/50 cursor-not-allowed select-none"
-              >
-                <span>PR Review</span>
-              </button>
-            </Tooltip>
+            {/* Connections View Tab */}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'connections'}
+              onClick={() => handleTabClick('connections')}
+              className={`relative h-full flex items-center px-3.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${activeTab === 'connections' ? 'text-text' : 'text-muted hover:text-text'
+                }`}
+            >
+              <span>Connections</span>
+              {activeTab === 'connections' && (
+                <span
+                  className="absolute bottom-0 left-0 right-0 h-[2px] bg-white rounded-t-sm"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            {/* PR Review Tab */}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'pr-review'}
+              onClick={() => handleTabClick('pr-review')}
+              className={`relative h-full flex items-center px-3.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${activeTab === 'pr-review' ? 'text-text' : 'text-muted hover:text-text'
+                }`}
+            >
+              <span>PR Review</span>
+              {activeTab === 'pr-review' && (
+                <span
+                  className="absolute bottom-0 left-0 right-0 h-[2px] bg-white rounded-t-sm"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
           </div>
         </div>
 
@@ -258,7 +297,7 @@ export const WorkspaceTopBar: React.FC = () => {
 
             {/* Avatar Dropdown Menu */}
             {avatarMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-48 bg-surface border border-line-strong rounded-md shadow-2xl p-1 z-50 animate-in fade-in zoom-in-95 duration-100">
+              <div className="absolute right-0 top-full mt-1.5 w-56 bg-surface border border-line-strong rounded-md shadow-2xl p-1 z-50 animate-in fade-in zoom-in-95 duration-100">
                 <div className="px-2.5 py-2 border-b border-line mb-1">
                   <div className="font-medium text-text text-xs truncate">
                     {user?.name || 'roshini Reddy'}
@@ -270,12 +309,38 @@ export const WorkspaceTopBar: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={handleDisconnect}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-raised text-danger transition-colors cursor-pointer text-xs"
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    navigate('/docs/architecture');
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-raised text-muted hover:text-text transition-colors cursor-pointer text-xs"
                 >
-                  <LogOut className="w-3.5 h-3.5 text-danger" />
-                  <span>Disconnect GitHub</span>
+                  <BookOpen className="w-3.5 h-3.5 text-green-bright" />
+                  <span>Architecture &amp; Base Paper</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    navigate('/docs/specifications');
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-raised text-muted hover:text-text transition-colors cursor-pointer text-xs mb-1"
+                >
+                  <Code2 className="w-3.5 h-3.5 text-muted" />
+                  <span>Supported Languages &amp; Specs</span>
+                </button>
+
+                <div className="border-t border-line pt-1">
+                  <button
+                    type="button"
+                    onClick={handleDisconnect}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-raised text-danger transition-colors cursor-pointer text-xs"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-danger" />
+                    <span>Disconnect GitHub</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

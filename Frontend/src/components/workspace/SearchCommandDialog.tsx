@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Command } from 'cmdk';
 import { Search, FileCode, GitFork, ArrowRight } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useAppStore } from '../../store/useAppStore';
 import { search } from '../../api/client';
 import type { SearchMatch } from '../../types/api';
@@ -19,7 +19,11 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
   const { selectedRepo, openFile } = useAppStore();
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
 
   useEffect(() => {
     if (!isOpen) {
@@ -31,7 +35,7 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
     let isMounted = true;
     if (query.trim()) {
       setLoading(true);
-      search(query.trim())
+      search(query.trim(), repoId)
         .then(res => {
           if (isMounted) setMatches(res.matches);
         })
@@ -46,7 +50,7 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [query, isOpen]);
+  }, [query, isOpen, repoId]);
 
   // Global shortcut listener: ⌘K
   useEffect(() => {
@@ -64,12 +68,10 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
 
   if (!isOpen) return null;
 
-  const repoId = selectedRepo?.repo_name || 'my-store';
-
   const handleSelect = (match: SearchMatch) => {
     if (match.type === 'file' || match.type === 'code' || match.type === 'symbol') {
       openFile(match.file_path, match.line, match.line ? match.line + 2 : undefined);
-      navigate(`/w/${repoId}`);
+      navigate(`/w/${encodeURIComponent(repoId)}`);
     }
     onClose();
   };

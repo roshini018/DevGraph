@@ -52,7 +52,9 @@ export const LabeledEdge: React.FC<EdgeProps> = ({
 }) => {
   const d = (data ?? {}) as LabeledEdgeData;
   const kind = d.primaryKind || 'dependency';
-  const label = kind.toUpperCase();
+  const count =
+    kind === 'calls' ? d.calls : kind === 'imports' ? d.imports : kind === 'inherits' ? d.inherits : 0;
+  const label = count && count > 1 ? `${count} ${kind.toUpperCase()}` : kind.toUpperCase();
   const showLabel = Boolean(d.isHovered || d.isSelected);
 
   const [edgePath, labelX, labelY] = getSmoothStepPath({

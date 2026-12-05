@@ -69,9 +69,9 @@ export const GettingStartedPage: React.FC = () => {
   ];
 
   const prerequisites = [
-    'A GitHub account with at least one Python repository',
+    'A GitHub account with at least one Python, JavaScript, or TypeScript repository',
     'A modern browser (Chrome, Firefox, Safari, or Edge)',
-    'Repository must contain .py files on the default branch',
+    'Repository must contain supported source files (.py, .js, .jsx, .ts, .tsx) on the default branch',
   ];
 
   const commonErrors = [

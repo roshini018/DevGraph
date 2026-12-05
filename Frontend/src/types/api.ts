@@ -71,7 +71,7 @@ export interface FileContent {
   summary?: string;
 }
 
-export type SymbolKind = 'function' | 'class' | 'method' | 'variable' | 'file';
+export type SymbolKind = 'function' | 'class' | 'method' | 'variable' | 'file' | 'interface';
 
 export interface GraphNode {
   id: string;
@@ -89,7 +89,7 @@ export interface GraphNode {
   };
 }
 
-export type EdgeKind = 'calls' | 'imports' | 'inherits';
+export type EdgeKind = 'calls' | 'imports' | 'inherits' | 'defines';
 
 export interface GraphEdge {
   id: string;
@@ -190,4 +190,76 @@ export interface RepoStats {
 export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
+}
+
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  state: 'open' | 'closed' | 'merged' | string;
+  author: string;
+  author_avatar?: string;
+  head_branch: string;
+  base_branch: string;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+  draft?: boolean;
+}
+
+export interface PRModifiedSymbol {
+  name: string;
+  kind: string;
+  file: string;
+  start_line: number;
+  end_line: number;
+  signature: string;
+}
+
+export interface PRChangedFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch: string;
+  modified_symbols: PRModifiedSymbol[];
+}
+
+export interface PRReviewFinding {
+  severity: 'critical' | 'warning' | 'info' | string;
+  file: string;
+  line: number;
+  symbol: string;
+  title: string;
+  description: string;
+  suggestion: string;
+}
+
+export interface PRReviewResult {
+  repo_id: string;
+  pr: {
+    number: number;
+    title: string;
+    body: string;
+    state: string;
+    author: string;
+    head_branch: string;
+    base_branch: string;
+    html_url: string;
+    additions: number;
+    deletions: number;
+    changed_files_count: number;
+  };
+  risk_level: RiskLevel;
+  has_tests_in_pr: boolean;
+  summary: string;
+  changed_files: PRChangedFile[];
+  modified_symbols: PRModifiedSymbol[];
+  impact: {
+    total_impacted: number;
+    direct_count: number;
+    transitive_count: number;
+    impacted_nodes: ImpactedNode[];
+  };
+  findings: PRReviewFinding[];
 }

@@ -1,0 +1,53 @@
+[
+  {
+    "repo_id": "pallets/flask",
+    "repo_name": "flask",
+    "full_name": "pallets/flask",
+    "owner": "pallets",
+    "repo": "flask",
+    "default_branch": "main",
+    "state": "ready",
+    "stage": "Knowledge graph, Qdrant vectors, and BM25 index ready.",
+    "progress": 100,
+    "files_done": 10,
+    "files_total": 10,
+    "symbols_count": 184,
+    "edges_count": 285,
+    "file_count": 10,
+    "symbol_count": 184,
+    "edge_count": 285
+  },
+  {
+    "repo_id": "pallets-itsdangerous",
+    "repo_name": "itsdangerous",
+    "full_name": "pallets/itsdangerous",
+    "owner": "pallets",
+    "repo": "itsdangerous",
+    "default_branch": "main",
+    "language": "Python",
+    "state": "ready",
+    "stage": "Knowledge graph, Qdrant vectors, and BM25 index ready.",
+    "progress": 100,
+    "updated_at": "2026-12-05T16:24:50.902968+00:00",
+    "files_done": 15,
+    "files_total": 15,
+    "symbols_count": 259,
+    "edges_count": 493,
+    "file_count": 15,
+    "symbol_count": 259,
+    "edge_count": 493
+  },
+  {
+    "repo_id": "kandakatlarithwik-careconnect",
+    "repo_name": "CareConnect",
+    "full_name": "KandakatlaRithwik/CareConnect",
+    "owner": "KandakatlaRithwik",
+    "repo": "CareConnect",
+    "default_branch": "main",
+    "language": "TypeScript",
+    "state": "pending",
+    "stage": "Repository validated. Code parsing, graph building, and vector indexing are not yet implemented.",
+    "progress": 0,
+    "updated_at": "2026-12-05T17:31:11.296245+00:00"
+  }
+]

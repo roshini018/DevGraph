@@ -10,7 +10,7 @@ import {
   Loader2,
   GitBranch,
 } from 'lucide-react';
-import { getIndexStatus, retryIndex, getRegisteredPublicRepos } from '../api/client';
+import { getIndexStatus, retryIndex, getRegisteredPublicRepos, isDemoRepo } from '../api/client';
 import type { IndexStatus } from '../types/api';
 import { Button } from '../components/ui/Button';
 import { StatusDot } from '../components/ui/StatusDot';
@@ -78,6 +78,8 @@ export const IndexingPage: React.FC = () => {
     ]);
   };
 
+  const autoTriggeredRef = useRef<string | null>(null);
+
   const fetchStatus = async () => {
     try {
       const s = await getIndexStatus(repoId);
@@ -91,10 +93,50 @@ export const IndexingPage: React.FC = () => {
       if (s.error) {
         recordRealLogLine(`ERROR: ${s.error}`, true);
       }
+
+      // Auto-start live Neo4j + Qdrant + BM25 indexing when opening a real pending repo
+      const decodedId = decodeURIComponent(repoId);
+      if (!isDemoRepo(decodedId) && s.state === 'pending' && autoTriggeredRef.current !== decodedId) {
+        autoTriggeredRef.current = decodedId;
+        recordRealLogLine(`Starting Tree-sitter AST, Neo4j, Qdrant & BM25 indexing for ${decodedId}...`);
+        setStatus({ ...s, state: 'graphing', progress: 25, stage: 'Parsing AST & indexing Knowledge Graph...' });
+        fetch(`/api/repos/${encodeURIComponent(decodedId)}/graph/index`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ max_files: 100, clear_existing: true }),
+        })
+          .then(async res => {
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              throw new Error(err.detail || `Indexing failed (HTTP ${res.status})`);
+            }
+            return res.json();
+          })
+          .then(summary => {
+            recordRealLogLine(
+              `Indexed ${summary.files_indexed} files, ${summary.symbols_indexed} symbols, ${summary.chunks_indexed} chunks.`
+            );
+            setStatus({
+              state: summary.success === false ? 'failed' : 'ready',
+              stage: 'Knowledge graph, Qdrant vectors, and BM25 index ready.',
+              progress: 100,
+              files_total: summary.files_indexed ?? 0,
+              files_done: summary.files_indexed ?? 0,
+              error: summary.error ?? null,
+              updated_at: new Date().toISOString(),
+            });
+          })
+          .catch(err => {
+            const msg = err instanceof Error ? err.message : 'Indexing failed';
+            recordRealLogLine(`ERROR: ${msg}`, true);
+          });
+      }
     } catch (err: unknown) {
       const msg =
         err && typeof err === 'object' && 'error' in err
           ? (err as { error: { message: string } }).error.message
+          : err instanceof Error
+          ? err.message
           : 'Failed to query index status';
       recordRealLogLine(`API Error: ${msg}`, true);
     }

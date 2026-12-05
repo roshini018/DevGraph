@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 from contextlib import asynccontextmanager
 import re
@@ -10,6 +11,7 @@ import httpx
 from app.config import configure_tls, get_settings
 from app.routes.graph import graph_router
 from app.routes.parse import parse_router
+from app.routes.pr_review import pr_review_router
 from fastapi import FastAPI, Request, Response, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -25,6 +27,44 @@ _REDEEMED_STATES: set[str] = set()
 _SESSIONS: dict[str, dict] = {}
 
 ENV_PATH = Path(__file__).resolve().parent / ".env"
+_REPOS_CACHE_PATH = Path(__file__).resolve().parent / "app" / "data" / "repos.json"
+
+
+def _save_repos_to_disk() -> None:
+    """Persist public repository metadata/stats across server reloads (skipped during pytest)."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        _REPOS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        deduped: dict[str, dict] = {}
+        for info in _PUBLIC_REPOS.values():
+            if isinstance(info, dict) and info.get("full_name"):
+                deduped[info["full_name"].lower()] = info
+        _REPOS_CACHE_PATH.write_text(json.dumps(list(deduped.values()), indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _load_repos_from_disk() -> None:
+    """Restore persisted repository metadata on startup outside pytest."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or not _REPOS_CACHE_PATH.is_file():
+        return
+    try:
+        items = json.loads(_REPOS_CACHE_PATH.read_text(encoding="utf-8"))
+        if isinstance(items, list):
+            for info in items:
+                if isinstance(info, dict) and info.get("full_name"):
+                    full = info["full_name"].lower()
+                    _PUBLIC_REPOS[full] = info
+                    if info.get("repo_id"):
+                        _PUBLIC_REPOS[str(info["repo_id"]).lower()] = info
+                    if info.get("repo_name"):
+                        _PUBLIC_REPOS[str(info["repo_name"]).lower()] = info
+    except Exception:
+        pass
+
+
+_load_repos_from_disk()
 
 # GitHub API endpoints
 _GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -69,6 +109,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="DevGraph API", lifespan=lifespan)
 app.include_router(parse_router)
 app.include_router(graph_router)
+app.include_router(pr_review_router)
 
 # Configure CORS using origins defined in Settings
 settings = get_settings()
@@ -597,23 +638,44 @@ async def api_list_repos(request: Request):
     """
     sess = _get_session_from_request(request)
     if not sess:
-        return [
-            {
-                "id": info["repo_id"],
-                "name": info["repo_name"],
-                "full_name": info["full_name"],
-                "owner": info.get("owner") or info["full_name"].split("/")[0],
-                "private": False,
-                "description": "",
-                "language": info.get("language", "Unknown"),
-                "stargazers_count": 0,
-                "updated_at": info.get("updated_at", datetime.now(timezone.utc).isoformat()),
-                "default_branch": info.get("default_branch", "main"),
-                "html_url": f"https://github.com/{info['full_name']}",
-            }
-            for info in _PUBLIC_REPOS.values()
-            if info.get("repo_id") == info.get("clean_id", info.get("repo_id"))
-        ]
+        seen_full: set[str] = set()
+        public_list: list[dict] = []
+        for info in _PUBLIC_REPOS.values():
+            if not isinstance(info, dict):
+                continue
+            full_name = info.get("full_name", "")
+            key = full_name.lower()
+            if not key or key in seen_full:
+                continue
+            seen_full.add(key)
+            public_list.append(
+                {
+                    "id": info.get("repo_id", key),
+                    "name": info.get("repo_name", key.split("/")[-1]),
+                    "full_name": full_name,
+                    "owner": info.get("owner") or full_name.split("/")[0],
+                    "private": False,
+                    "description": "",
+                    "language": info.get("language", "Unknown"),
+                    "stargazers_count": 0,
+                    "updated_at": info.get("updated_at", datetime.now(timezone.utc).isoformat()),
+                    "default_branch": info.get("default_branch", "main"),
+                    "html_url": f"https://github.com/{full_name}",
+                    "file_count": info.get("file_count", info.get("files_total", 0)),
+                    "symbol_count": info.get("symbol_count", info.get("symbols_count", 0)),
+                    "edge_count": info.get("edge_count", info.get("edges_count", 0)),
+                    "status": {
+                        "state": info.get("state", "pending"),
+                        "stage": info.get("stage", "Repository registered"),
+                        "progress": info.get("progress", 0),
+                        "files_total": info.get("files_total", info.get("file_count", 0)),
+                        "files_done": info.get("files_done", info.get("file_count", 0)),
+                        "error": info.get("error"),
+                        "updated_at": info.get("updated_at", datetime.now(timezone.utc).isoformat()),
+                    },
+                }
+            )
+        return public_list
 
     token = sess["access_token"]
     auth_headers = {
@@ -788,8 +850,14 @@ async def api_repos_public(body: _PublicRepoBody):
         "owner": owner,
         "repo": repo,
         "default_branch": meta.get("default_branch", "main"),
+        "language": meta.get("language") or "Unknown",
+        "state": "pending",
+        "stage": repo_data["stage"],
+        "progress": 0,
+        "updated_at": now,
     }
     _PUBLIC_REPOS[f"{owner}/{repo}".lower()] = _PUBLIC_REPOS[repo_id]
+    _save_repos_to_disk()
     return repo_data
 
 
@@ -1148,6 +1216,24 @@ async def _fetch_repo_file_content(
             status_code=404,
             detail=f"File '{clean_path}' was not found in repository '{owner}/{repo}'.",
         )
+    if resp.status_code == 403 and not token:
+        # Fallback to raw.githubusercontent.com for public repos when REST API rate-limits
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{default_branch}/{clean_path}"
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as raw_http:
+                raw_resp = await raw_http.get(raw_url)
+            if raw_resp.status_code == 200:
+                content_bytes = raw_resp.content
+                if len(content_bytes) > 1_048_576:
+                    raise HTTPException(status_code=413, detail=f"File '{clean_path}' exceeds 1 MB.")
+                if b"\x00" in content_bytes:
+                    raise HTTPException(status_code=400, detail=f"File '{clean_path}' is binary.")
+                text_content = content_bytes.decode("utf-8", errors="replace")
+                return clean_path, text_content, len(content_bytes), _detect_language(clean_path)
+        except HTTPException:
+            raise
+        except Exception:
+            pass
     if resp.status_code == 403:
         raise HTTPException(status_code=502, detail="GitHub API rate limit exceeded. Please try again later.")
     if resp.status_code != 200:

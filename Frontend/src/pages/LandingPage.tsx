@@ -651,8 +651,8 @@ export const LandingPage: React.FC = () => {
                 How indexing works
               </h3>
               <p className="text-xs text-subtle leading-relaxed">
-                Explore the internal AST parser, symbol resolution algorithm, import
-                path resolver, and the Dagre layout engine for dependency rendering.
+                Explore the Tree-sitter AST parser, Neo4j knowledge graph, supported languages,
+                and how DevGraph compares against the reference base paper.
               </p>
             </div>
             <div className="pt-2">
@@ -672,8 +672,8 @@ export const LandingPage: React.FC = () => {
                 Current limits
               </h3>
               <p className="text-xs text-subtle leading-relaxed">
-                Python 3.9+ AST syntax support, default branch indexing, max 500 files
-                per repository, and in-memory execution guarantees with zero code persistence.
+                4 Tree-sitter AST grammars (Python, JS, TS, TSX), 17 recognized file languages,
+                default branch indexing, and up to 500 files per repository batch.
               </p>
             </div>
             <div className="pt-2">

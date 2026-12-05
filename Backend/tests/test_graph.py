@@ -187,6 +187,12 @@ def test_live_neo4j_constraints_and_idempotent_ingestion():
         test_repo_id = "test-live-devgraph-repo"
 
         try:
+            # Skip gracefully if the configured Neo4j Aura instance is unreachable/paused
+            try:
+                await driver.verify_connectivity()
+            except Exception as conn_exc:
+                pytest.skip(f"Live Neo4j instance unreachable ({conn_exc})")
+
             # Step A: Ensure Schema Constraints
             constraints = await ensure_schema_constraints(driver, database=db)
             assert len(constraints) > 0
