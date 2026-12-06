@@ -1,10 +1,14 @@
 """Neo4j Knowledge Graph construction, idempotent ingestion, and query service for DevGraph."""
 
+import asyncio
+import logging
 import posixpath
 import re
 import time
 from typing import Any
-from neo4j import AsyncDriver
+from uuid import uuid4
+from neo4j import AsyncDriver, AsyncGraphDatabase
+from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
 from app.models import (
     CodeChunk,
     FileParseResult,
@@ -16,6 +20,62 @@ from app.models import (
     ParsedSymbol,
 )
 from app.parser import parse_source
+from app.repo_id import normalize_repo_id
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_ENTITY_BATCH_SIZE = 100
+_DEFAULT_CHUNK_BATCH_SIZE = 25
+_DEFAULT_EDGE_BATCH_SIZE = 150
+_TRANSIENT_NEO4J_ERRORS = (SessionExpired, ServiceUnavailable, TransientError, TimeoutError)
+
+
+def create_neo4j_driver(uri: str, username: str, password: str) -> AsyncDriver:
+    """Create an AsyncDriver tuned for cloud Neo4j AuraDB connection resilience."""
+    return AsyncGraphDatabase.driver(
+        uri,
+        auth=(username, password),
+        max_connection_lifetime=300,
+        liveness_check_timeout=30.0,
+        connection_timeout=30.0,
+        connection_acquisition_timeout=60.0,
+        keep_alive=True,
+    )
+
+
+def _iter_batches(items: list[dict[str, Any]], batch_size: int):
+    for i in range(0, len(items), batch_size):
+        yield items[i : i + batch_size]
+
+
+async def _run_write_with_retry(
+    driver: AsyncDriver,
+    query: str,
+    params: dict[str, Any],
+    session_kwargs: dict[str, Any],
+    max_attempts: int = 3,
+):
+    """Execute a parameterized write query in a fresh session, retrying defunct/transient errors."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with driver.session(**session_kwargs) as session:
+                res = await session.run(query, params)
+                return await res.consume()
+        except _TRANSIENT_NEO4J_ERRORS as exc:
+            last_exc = exc
+            if attempt >= max_attempts:
+                break
+            delay = 0.5 * (2 ** (attempt - 1))
+            logger.warning(
+                "Neo4j transient error on attempt %d/%d (%s); retrying in %.1fs",
+                attempt,
+                max_attempts,
+                exc,
+                delay,
+            )
+            await asyncio.sleep(delay)
+    raise last_exc  # type: ignore[misc]
 
 
 # ===========================================================================
@@ -56,8 +116,7 @@ async def ensure_schema_constraints(driver: AsyncDriver, database: str | None = 
                 await session.run(stmt)
                 created.append(stmt.split()[2])
             except Exception as exc:
-                # Some Neo4j configurations may throw if already in transition
-                pass
+                logger.debug("Schema statement skipped (%s): %s", stmt.split()[2], exc)
     return created
 
 
@@ -66,51 +125,12 @@ async def ensure_schema_constraints(driver: AsyncDriver, database: str | None = 
 # ===========================================================================
 
 def get_candidate_repo_ids(repo_id: str) -> list[str]:
-    """Return all valid identifier variants for a repository in Neo4j queries.
+    """Return the canonical 'owner/repo' (lowercase) identifier list for Neo4j queries.
 
-    Handles 'owner/repo', 'owner-repo', 'owner__repo', and bare repo names
-    consistently without mutating user input.
+    Strictly preserves repository ownership (no bare repo name or hyphenated fallback)
+    so 'alice/app' and 'bob/app' can never collide.
     """
-    clean = (repo_id or "").strip().lower()
-    candidates = {clean}
-    if "/" in clean:
-        parts = clean.split("/", 1)
-        candidates.add(f"{parts[0]}-{parts[1]}")
-        candidates.add(f"{parts[0]}__{parts[1]}")
-        candidates.add(parts[1])
-    elif "__" in clean:
-        parts = clean.split("__", 1)
-        candidates.add(f"{parts[0]}/{parts[1]}")
-        candidates.add(f"{parts[0]}-{parts[1]}")
-        candidates.add(parts[1])
-    elif "-" in clean:
-        parts = clean.split("-", 1)
-        candidates.add(f"{parts[0]}/{parts[1]}")
-        candidates.add(f"{parts[0]}__{parts[1]}")
-    return [c for c in candidates if c]
-
-
-def normalize_repo_id(repo_id: str) -> tuple[str, str]:
-    """Normalize any repo_id variant into (canonical_slug, hyphen_slug).
-
-    Examples:
-      'owner/MyRepo'    -> ('owner/myrepo',    'owner-myrepo')
-      'owner-MyRepo'    -> ('owner/myrepo',    'owner-myrepo')
-      'owner__MyRepo'   -> ('owner/myrepo',    'owner-myrepo')
-      'single-repo'     -> ('single/repo',     'single-repo')
-    """
-    clean = (repo_id or "").strip().lower()
-    if "/" in clean:
-        parts = clean.split("/", 1)
-        return clean, f"{parts[0]}-{parts[1]}"
-    if "__" in clean:
-        parts = clean.split("__", 1)
-        return f"{parts[0]}/{parts[1]}", f"{parts[0]}-{parts[1]}"
-    if "-" in clean and not clean.startswith("-") and not clean.endswith("-"):
-        parts = clean.split("-", 1)
-        # Only treat hyphen as owner-repo if neither part is empty
-        return f"{parts[0]}/{parts[1]}", clean
-    return clean, clean
+    return [normalize_repo_id(repo_id)]
 
 
 def extract_import_specifiers(stmt: str) -> list[str]:
@@ -118,15 +138,15 @@ def extract_import_specifiers(stmt: str) -> list[str]:
     if not stmt:
         return []
     # JS/TS: import ... from '...' or import '...' or require('...')
-    js_matches = re.findall(r'''(?:import|from|require\s*\()\s*['\"]([^'\"]+)['\"]''', stmt)
+    js_matches = re.findall(r"""(?:import|from|require\s*\()\s*['"]([^'"]+)['"]""", stmt)
     if js_matches:
         return js_matches
     # Python: from pkg.module import ...
-    py_from = re.findall(r'''from\s+([.\w]+)\s+import''', stmt)
+    py_from = re.findall(r"""from\s+([.\w]+)\s+import""", stmt)
     if py_from:
         return py_from
     # Python: import pkg.module
-    py_imp = re.findall(r'''import\s+([\w.]+)''', stmt)
+    py_imp = re.findall(r"""import\s+([\w.]+)""", stmt)
     if py_imp:
         return py_imp
     return []
@@ -134,14 +154,36 @@ def extract_import_specifiers(stmt: str) -> list[str]:
 
 def resolve_import_target(stmt: str, current_file: str, all_files: set[str]) -> str | None:
     """Resolve an import statement to a target file existing in the repository."""
-    specs = extract_import_specifiers(stmt)
-    if not specs:
+    if not stmt:
         return None
+    curr_dir = posixpath.dirname(current_file) if "/" in current_file else ""
+    candidate_bases: list[str] = []
 
-    for spec in specs:
-        raw = spec.strip()
-        candidate_bases: list[str] = []
+    # 1. Python relative import: from .foo import bar OR from . import foo OR from ..foo import bar
+    py_rel = re.match(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+(.*)", stmt)
+    if py_rel:
+        dots, mod, names_str = py_rel.group(1), py_rel.group(2), py_rel.group(3)
+        up = len(dots) - 1
+        parts = curr_dir.split("/") if curr_dir else []
+        if up >= len(parts):
+            target_base_dir = ""
+        elif up == 0:
+            target_base_dir = curr_dir
+        else:
+            target_base_dir = "/".join(parts[:-up])
 
+        if mod:
+            sub = mod.replace(".", "/")
+            candidate_bases.append(posixpath.join(target_base_dir, sub).lstrip("/"))
+        else:
+            names = [n.strip().split()[0] for n in names_str.split(",") if n.strip()]
+            for name in names:
+                candidate_bases.append(posixpath.join(target_base_dir, name).lstrip("/"))
+
+    # 2. JS/TS or standard quoted imports: import ... from '...'
+    specs = re.findall(r"""(?:import|from|require\s*\()\s*['"]([^'"]+)['"]""", stmt)
+    for raw in specs:
+        raw = raw.strip()
         if raw.startswith("@/"):
             sub = raw[2:]
             candidate_bases.extend([sub, f"src/{sub}"])
@@ -149,31 +191,43 @@ def resolve_import_target(stmt: str, current_file: str, all_files: set[str]) -> 
             sub = raw[1:].lstrip("/")
             candidate_bases.extend([sub, f"src/{sub}"])
         elif raw.startswith("."):
-            curr_dir = posixpath.dirname(current_file)
-            candidate_bases.append(posixpath.normpath(posixpath.join(curr_dir, raw)))
+            candidate_bases.append(posixpath.normpath(posixpath.join(curr_dir, raw)).lstrip("/"))
         else:
-            candidate_bases.append(raw)
-            candidate_bases.append(f"src/{raw}")
+            candidate_bases.extend([raw, f"src/{raw}"])
             if "." in raw and "/" not in raw:
-                # Python dotted package
                 candidate_bases.append(raw.replace(".", "/"))
 
-        for base in candidate_bases:
-            candidates = [
-                base,
-                f"{base}.tsx",
-                f"{base}.ts",
-                f"{base}.jsx",
-                f"{base}.js",
-                f"{base}.py",
-                f"{base}/index.tsx",
-                f"{base}/index.ts",
-                f"{base}/index.jsx",
-                f"{base}/index.js",
-            ]
-            for c in candidates:
-                if c in all_files and c != current_file:
-                    return c
+    # 3. Python standard: from pkg.module import ...
+    py_from = re.findall(r"from\s+([\w.]+)\s+import", stmt)
+    for pf in py_from:
+        if not pf.startswith("."):
+            sub = pf.replace(".", "/")
+            candidate_bases.extend([sub, f"src/{sub}"])
+
+    # 4. Python standard: import pkg.module
+    py_imp = re.findall(r"import\s+([\w.]+)", stmt)
+    for pi in py_imp:
+        if not pi.startswith("."):
+            sub = pi.replace(".", "/")
+            candidate_bases.extend([sub, f"src/{sub}"])
+
+    for base in candidate_bases:
+        base = base.strip("/")
+        for ext in [
+            "",
+            ".py",
+            ".ts",
+            ".tsx",
+            ".js",
+            ".jsx",
+            "/__init__.py",
+            "/index.ts",
+            "/index.tsx",
+            "/index.js",
+        ]:
+            c = (base + ext).strip("/")
+            if c in all_files and c != current_file:
+                return c
 
     return None
 
@@ -183,16 +237,35 @@ async def clear_repository_graph(
     repo_id: str,
     database: str | None = None,
     delete_repo_node: bool = False,
+    *,
+    _write=None,
 ) -> int:
     """Safely delete all graph elements belonging strictly to a single repository.
 
-    Uses explicit, bounded queries scoped strictly by `{repo_id: $repo_id}`.
+    Uses explicit, bounded queries scoped strictly by canonical `repo_id`.
     Never uses unbounded variable-length traversals to prevent accidental deletion of unrelated repositories.
     """
-    canonical_id, hyphen_id = normalize_repo_id(repo_id)
-    repo_ids = list({canonical_id, hyphen_id})
+    canonical_id = normalize_repo_id(repo_id)
+    repo_ids = [canonical_id]
     total_deleted = 0
     kwargs = {"database": database} if database else {}
+
+    if delete_repo_node and _write is None:
+        async def delete_transaction(tx):
+            async def write(query, params):
+                return await (await tx.run(query, params)).consume()
+
+            # Serialize the existing manual delete operation with pinned index writes.
+            await write("""
+                MATCH (repo:Repository {id: $repo_id})
+                REMOVE repo.indexed_commit_sha, repo.index_generation
+                """, {"repo_id": canonical_id})
+            return await clear_repository_graph(
+                driver, canonical_id, database, delete_repo_node=True, _write=write,
+            )
+
+        async with driver.session(**kwargs) as session:
+            return await session.execute_write(delete_transaction)
 
     # Scoped deletion statements in dependency order (leaf nodes first)
     deletion_queries = [
@@ -208,11 +281,17 @@ async def clear_repository_graph(
     if delete_repo_node:
         deletion_queries.append("MATCH (r:Repository) WHERE r.id IN $repo_ids DETACH DELETE r")
 
-    async with driver.session(**kwargs) as session:
-        for query in deletion_queries:
-            result = await session.run(query, {"repo_ids": repo_ids})
-            summary = await result.consume()
-            total_deleted += summary.counters.nodes_deleted
+    if _write is None:
+        await _run_write_with_retry(driver, """
+            MATCH (r:Repository {id: $repo_id})
+            REMOVE r.indexed_commit_sha, r.indexed_branch, r.index_generation, r.index_partial
+            """, {"repo_id": canonical_id}, kwargs)
+    for query in deletion_queries:
+        if _write is None:
+            summary = await _run_write_with_retry(driver, query, {"repo_ids": repo_ids}, kwargs)
+        else:
+            summary = await _write(query, {"repo_ids": repo_ids})
+        total_deleted += summary.counters.nodes_deleted
 
     return total_deleted
 
@@ -222,16 +301,26 @@ async def clear_repository_graph(
 # ===========================================================================
 
 def _find_calls_in_node(node: Any, canonical_lang: str) -> list[tuple[str, int]]:
-    """Traverse an AST node and find direct function invocation identifiers with line numbers."""
+    """Traverse an AST node and find direct function and method invocation identifiers with line numbers."""
     calls = []
     if canonical_lang == "python" and node.type == "call":
         func_node = node.child_by_field_name("function")
-        if func_node and func_node.type == "identifier":
-            calls.append((func_node.text.decode("utf-8", errors="replace"), node.start_point.row + 1))
+        if func_node:
+            if func_node.type == "identifier":
+                calls.append((func_node.text.decode("utf-8", errors="replace"), node.start_point.row + 1))
+            elif func_node.type == "attribute":
+                attr_node = func_node.child_by_field_name("attribute")
+                if attr_node:
+                    calls.append((attr_node.text.decode("utf-8", errors="replace"), node.start_point.row + 1))
     elif canonical_lang in ("javascript", "typescript", "tsx") and node.type == "call_expression":
         func_node = node.child_by_field_name("function")
-        if func_node and func_node.type == "identifier":
-            calls.append((func_node.text.decode("utf-8", errors="replace"), node.start_point.row + 1))
+        if func_node:
+            if func_node.type == "identifier":
+                calls.append((func_node.text.decode("utf-8", errors="replace"), node.start_point.row + 1))
+            elif func_node.type == "member_expression":
+                prop_node = func_node.child_by_field_name("property")
+                if prop_node:
+                    calls.append((prop_node.text.decode("utf-8", errors="replace"), node.start_point.row + 1))
 
     for child in node.children:
         calls.extend(_find_calls_in_node(child, canonical_lang))
@@ -246,8 +335,7 @@ def extract_reliable_calls(
     """Extract CALLS relationships ONLY when the caller and callee can be reliably resolved.
 
     Specifically: caller is a function or method in the file, and callee identifier
-    unambiguously matches an existing defined function/method in the same file.
-    Does NOT guess across unknown external references or built-ins.
+    unambiguously matches an existing defined function/method in the file or imported scope.
     """
     tree, source_bytes, canonical_lang, _, _ = parse_source(content, path)
     if not tree or not canonical_lang:
@@ -255,44 +343,66 @@ def extract_reliable_calls(
 
     calls: list[dict[str, Any]] = []
 
-    def walk_callers(node: Any, current_caller: str | None):
+    def walk_callers(node: Any, current_class: str | None = None, current_caller: str | None = None):
         nonlocal calls
+        cur_cls = current_class
         caller_name = current_caller
+
         if canonical_lang == "python":
-            if node.type in ("function_definition",):
+            if node.type == "class_definition":
+                name_node = node.child_by_field_name("name")
+                if name_node:
+                    cur_cls = name_node.text.decode("utf-8", errors="replace")
+                body = node.child_by_field_name("body")
+                if body:
+                    for child in body.children:
+                        walk_callers(child, current_class=cur_cls, current_caller=None)
+                return
+            elif node.type == "function_definition":
                 name_node = node.child_by_field_name("name")
                 if name_node:
                     caller_name = name_node.text.decode("utf-8", errors="replace")
                 body = node.child_by_field_name("body")
-                if body:
+                if body and caller_name:
                     for raw_callee, call_line in _find_calls_in_node(body, canonical_lang):
                         if raw_callee in known_symbol_names and raw_callee != caller_name:
                             calls.append({
                                 "caller": caller_name,
+                                "caller_class": cur_cls,
                                 "callee": raw_callee,
                                 "line": call_line,
                             })
                 return
         elif canonical_lang in ("javascript", "typescript", "tsx"):
-            if node.type in ("function_declaration", "method_definition"):
+            if node.type == "class_declaration":
+                name_node = node.child_by_field_name("name")
+                if name_node:
+                    cur_cls = name_node.text.decode("utf-8", errors="replace")
+                body = node.child_by_field_name("body")
+                if body:
+                    for child in body.children:
+                        walk_callers(child, current_class=cur_cls, current_caller=None)
+                return
+            elif node.type in ("function_declaration", "method_definition"):
                 name_node = node.child_by_field_name("name")
                 if name_node:
                     caller_name = name_node.text.decode("utf-8", errors="replace")
                 body = node.child_by_field_name("body")
-                if body:
+                if body and caller_name:
                     for raw_callee, call_line in _find_calls_in_node(body, canonical_lang):
                         if raw_callee in known_symbol_names and raw_callee != caller_name:
                             calls.append({
                                 "caller": caller_name,
+                                "caller_class": cur_cls,
                                 "callee": raw_callee,
                                 "line": call_line,
                             })
                 return
 
         for child in node.children:
-            walk_callers(child, caller_name)
+            walk_callers(child, current_class=cur_cls, current_caller=caller_name)
 
-    walk_callers(tree.root_node, None)
+    walk_callers(tree.root_node, None, None)
     return calls
 
 
@@ -315,19 +425,67 @@ async def ingest_repository_graph(
     - Re-indexing safety: cleanly deletes existing entities for repo_id if clear_existing is True
     - Strict scope: all nodes tagged with repo_id
     """
-    start_time = time.time()
-    repo_id = str(repo_info.get("repo_id", "")).strip().lower()
-    if not repo_id:
-        raise ValueError("Repository info must contain a valid 'repo_id'")
-
+    repo_id = normalize_repo_id(str(repo_info.get("repo_id", "")))
     kwargs = {"database": database} if database else {}
-
-    # 1. Ensure schema constraints exist
     await ensure_schema_constraints(driver, database)
 
-    # 2. Scoped cleanup of previous repository graph (prevents stale nodes on re-indexing)
+    sha = repo_info.get("indexed_commit_sha")
+    if sha is None:
+        async def write(query, params):
+            return await _run_write_with_retry(driver, query, params, kwargs)
+
+        await write("""
+            MATCH (r:Repository {id: $repo_id})
+            REMOVE r.indexed_commit_sha, r.indexed_branch, r.index_generation, r.index_partial
+            """, {"repo_id": repo_id})
+        return await _ingest_graph(driver, repo_id, repo_info, parsed_files, file_contents, database, clear_existing, write)
+
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or not repo_info.get("default_branch"):
+        raise ValueError("A pinned graph index requires a valid Git commit and branch.")
+    generation = uuid4().hex
+
+    async def index_transaction(tx):
+        async def write(query, params):
+            return await (await tx.run(query, params)).consume()
+
+        # The repository write lock serializes pinned index runs. Provenance and graph data
+        # become visible together when the transaction commits.
+        await write("""
+            MERGE (r:Repository {id: $repo_id})
+            SET r.index_generation = $generation
+            """, {"repo_id": repo_id, "generation": generation})
+        if repo_info.get("allow_replace") is False:
+            existing = await (await tx.run("""
+                MATCH (:Repository {id: $repo_id})-[:CONTAINS]->(:File {repo_id: $repo_id})
+                RETURN true AS present LIMIT 1
+                """, {"repo_id": repo_id})).single()
+            if existing:
+                raise PermissionError("Repository index already exists")
+        summary = await _ingest_graph(
+            driver, repo_id, repo_info, parsed_files, file_contents, database, clear_existing, write,
+        )
+        if clear_existing and summary.files_indexed:
+            await write("""
+                MATCH (r:Repository {id: $repo_id})
+                SET r.indexed_commit_sha = $sha, r.indexed_branch = $branch,
+                    r.index_generation = $generation, r.index_partial = $partial
+                """, {
+                    "repo_id": repo_id, "sha": sha, "branch": repo_info["default_branch"],
+                    "generation": generation, "partial": bool(repo_info.get("index_partial")),
+                })
+            summary.indexed_commit_sha = sha
+            summary.indexed_branch = repo_info["default_branch"]
+            summary.index_partial = bool(repo_info.get("index_partial"))
+        return summary
+
+    async with driver.session(**kwargs) as session:
+        return await session.execute_write(index_transaction)
+
+
+async def _ingest_graph(driver, repo_id, repo_info, parsed_files, file_contents, database, clear_existing, write):
+    start_time = time.time()
     if clear_existing:
-        await clear_repository_graph(driver, repo_id, database, delete_repo_node=False)
+        await clear_repository_graph(driver, repo_id, database, delete_repo_node=False, _write=write)
 
     nodes_created = 0
     relationships_created = 0
@@ -346,6 +504,11 @@ async def ingest_repository_graph(
     file_imports_batch = []
     chunks_batch = []
     calls_batch = []
+    inherits_batch = []
+
+    symbol_id_by_name: dict[str, list[str]] = {}
+    file_symbols: dict[str, dict[str, str]] = {}
+    file_imports_map: dict[str, dict[str, str]] = {}
 
     for file_res in parsed_files:
         clean_path = file_res.path.strip().lstrip("/")
@@ -368,7 +531,7 @@ async def ingest_repository_graph(
         })
         files_indexed += 1
 
-        file_func_names = set()
+        file_symbols[clean_path] = {}
 
         for sym in file_res.symbols:
             total_symbols += 1
@@ -385,6 +548,16 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
+                file_symbols[clean_path][sym.name] = class_id
+                symbol_id_by_name.setdefault(sym.name, []).append(class_id)
+                if getattr(sym, "inherits", None):
+                    for base in sym.inherits:
+                        inherits_batch.append({
+                            "child_id": class_id,
+                            "base_name": base,
+                            "repo_id": repo_id,
+                            "file_path": clean_path,
+                        })
             elif sym.kind == "method":
                 parent_cls = sym.parent or "anonymous"
                 class_id = f"{file_id}:class:{parent_cls}"
@@ -402,7 +575,10 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
-                file_func_names.add(sym.name)
+                file_symbols[clean_path][f"{parent_cls}.{sym.name}"] = method_id
+                file_symbols[clean_path][sym.name] = method_id
+                symbol_id_by_name.setdefault(sym.name, []).append(method_id)
+                symbol_id_by_name.setdefault(f"{parent_cls}.{sym.name}", []).append(method_id)
             elif sym.kind == "function":
                 func_id = f"{file_id}:function:{sym.name}"
                 functions_batch.append({
@@ -416,7 +592,8 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
-                file_func_names.add(sym.name)
+                file_symbols[clean_path][sym.name] = func_id
+                symbol_id_by_name.setdefault(sym.name, []).append(func_id)
             elif sym.kind == "interface":
                 iface_id = f"{file_id}:interface:{sym.name}"
                 interfaces_batch.append({
@@ -429,6 +606,16 @@ async def ingest_repository_graph(
                     "start_line": sym.start_line,
                     "end_line": sym.end_line,
                 })
+                file_symbols[clean_path][sym.name] = iface_id
+                symbol_id_by_name.setdefault(sym.name, []).append(iface_id)
+                if getattr(sym, "inherits", None):
+                    for base in sym.inherits:
+                        inherits_batch.append({
+                            "child_id": iface_id,
+                            "base_name": base,
+                            "repo_id": repo_id,
+                            "file_path": clean_path,
+                        })
             elif sym.kind == "import":
                 import_id = f"{file_id}:import:{sym.start_line}"
                 imports_batch.append({
@@ -449,6 +636,13 @@ async def ingest_repository_graph(
                         "repo_id": repo_id,
                         "line": sym.start_line,
                     })
+                    imp_stmt = sym.signature or sym.name
+                    if "import" in imp_stmt:
+                        after_imp = imp_stmt.split("import")[-1]
+                        for piece in after_imp.split(","):
+                            c_name = piece.strip().split()[0]
+                            if c_name and c_name not in ("*", "(", ")"):
+                                file_imports_map.setdefault(clean_path, {})[c_name] = target_file
 
         for chk in file_res.chunks:
             total_chunks += 1
@@ -466,233 +660,289 @@ async def ingest_repository_graph(
                 "token_count": chk.token_count,
             })
 
-        # Reliable intra-file CALLS resolution
-        if file_contents and clean_path in file_contents and file_func_names:
+    # Reliable CALLS resolution across all files
+    for file_res in parsed_files:
+        clean_path = file_res.path.strip().lstrip("/")
+        file_id = f"{repo_id}:{clean_path}"
+        if file_contents and clean_path in file_contents:
             content_str = file_contents[clean_path]
-            raw_calls = extract_reliable_calls(content_str, clean_path, file_func_names)
+            local_map = file_symbols.get(clean_path, {})
+            imported_map = file_imports_map.get(clean_path, {})
+            candidate_names = set(local_map.keys())
+            candidate_names.update(imported_map.keys())
+            candidate_names.update(symbol_id_by_name.keys())
+
+            raw_calls = extract_reliable_calls(content_str, clean_path, candidate_names)
             for c in raw_calls:
-                calls_batch.append({
-                    "file_id": file_id,
-                    "repo_id": repo_id,
-                    "caller_name": c["caller"],
-                    "callee_name": c["callee"],
-                    "line": c["line"],
-                })
+                c_caller = c["caller"]
+                c_parent = c.get("caller_class")
+                c_callee = c["callee"]
+                c_line = c["line"]
 
-    # 4. Execute Parameterized Batch Merges in Transaction
-    async with driver.session(**kwargs) as session:
-        # Repository Node
-        repo_query = """
-        MERGE (r:Repository {id: $repo_id})
-        SET r.name = $name,
-            r.owner = $owner,
-            r.full_name = $full_name,
-            r.default_branch = $default_branch,
-            r.updated_at = datetime()
+                if c_parent:
+                    caller_id = f"{file_id}:method:{c_parent}:{c_caller}"
+                else:
+                    caller_id = f"{file_id}:function:{c_caller}"
+
+                callee_id = None
+                if c_parent and f"{c_parent}.{c_callee}" in local_map:
+                    callee_id = local_map[f"{c_parent}.{c_callee}"]
+                elif c_callee in local_map:
+                    callee_id = local_map[c_callee]
+                elif c_callee in imported_map:
+                    tgt = imported_map[c_callee]
+                    tgt_map = file_symbols.get(tgt, {})
+                    if c_callee in tgt_map:
+                        callee_id = tgt_map[c_callee]
+                    else:
+                        callee_id = f"{repo_id}:{tgt}:function:{c_callee}"
+                elif c_callee in symbol_id_by_name and len(symbol_id_by_name[c_callee]) == 1:
+                    callee_id = symbol_id_by_name[c_callee][0]
+
+                if callee_id and callee_id != caller_id:
+                    calls_batch.append({
+                        "caller_id": caller_id,
+                        "callee_id": callee_id,
+                        "line": c_line,
+                    })
+
+    # Resolve INHERITS relationships across all files
+    resolved_inherits_batch = []
+    for inh in inherits_batch:
+        child_id = inh["child_id"]
+        base = inh["base_name"]
+        f_path = inh["file_path"]
+        parent_id = None
+        local_map = file_symbols.get(f_path, {})
+        imported_map = file_imports_map.get(f_path, {})
+
+        if base in local_map:
+            parent_id = local_map[base]
+        elif base in imported_map:
+            tgt_file = imported_map[base]
+            tgt_map = file_symbols.get(tgt_file, {})
+            if base in tgt_map:
+                parent_id = tgt_map[base]
+            else:
+                parent_id = f"{repo_id}:{tgt_file}:class:{base}"
+        elif base in symbol_id_by_name:
+            for cand in symbol_id_by_name[base]:
+                if ":class:" in cand or ":interface:" in cand:
+                    parent_id = cand
+                    break
+            if not parent_id and len(symbol_id_by_name[base]) == 1:
+                parent_id = symbol_id_by_name[base][0]
+
+        if parent_id and parent_id != child_id:
+            resolved_inherits_batch.append({
+                "child_id": child_id,
+                "parent_id": parent_id,
+            })
+
+    # 4. Execute Parameterized Sub-Batched Merges with Transient Retry
+    # Repository Node
+    repo_query = """
+    MERGE (r:Repository {id: $repo_id})
+    SET r.name = $name,
+        r.owner = $owner,
+        r.full_name = $full_name,
+        r.default_branch = $default_branch,
+        r.updated_at = datetime()
+    REMOVE r.indexed_commit_sha, r.indexed_branch, r.index_generation, r.index_partial
+    """
+    r_sum = await write(
+        repo_query,
+        {
+            "repo_id": repo_id,
+            "name": repo_info.get("repo_name", repo_id),
+            "owner": repo_info.get("owner", repo_id.split("/")[0]),
+            "full_name": repo_info.get("full_name", repo_id),
+            "default_branch": repo_info.get("default_branch", "main"),
+        },
+    )
+    nodes_created += r_sum.counters.nodes_created
+
+    # Files Batch
+    if files_batch:
+        files_query = """
+        UNWIND $files AS f
+        MERGE (file:File {id: f.id})
+        SET file.repo_id = f.repo_id,
+            file.path = f.path,
+            file.name = f.name,
+            file.language = f.language,
+            file.lines = f.lines,
+            file.size_bytes = f.size_bytes,
+            file.extension = f.extension
+        WITH file, f
+        MATCH (r:Repository {id: f.repo_id})
+        MERGE (r)-[:CONTAINS]->(file)
         """
-        r_res = await session.run(
-            repo_query,
-            {
-                "repo_id": repo_id,
-                "name": repo_info.get("repo_name", repo_id),
-                "owner": repo_info.get("owner", repo_id.split("-")[0]),
-                "full_name": repo_info.get("full_name", repo_id),
-                "default_branch": repo_info.get("default_branch", "main"),
-            },
-        )
-        r_sum = await r_res.consume()
-        nodes_created += r_sum.counters.nodes_created
-
-        # Files Batch
-        if files_batch:
-            files_query = """
-            UNWIND $files AS f
-            MERGE (file:File {id: f.id})
-            SET file.repo_id = f.repo_id,
-                file.path = f.path,
-                file.name = f.name,
-                file.language = f.language,
-                file.lines = f.lines,
-                file.size_bytes = f.size_bytes,
-                file.extension = f.extension
-            WITH file, f
-            MATCH (r:Repository {id: f.repo_id})
-            MERGE (r)-[:CONTAINS]->(file)
-            """
-            res = await session.run(files_query, {"files": files_batch})
-            s = await res.consume()
+        for batch in _iter_batches(files_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(files_query, {"files": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Classes Batch
-        if classes_batch:
-            classes_query = """
-            UNWIND $classes AS c
-            MERGE (cls:Class {id: c.id})
-            SET cls.repo_id = c.repo_id,
-                cls.file_path = c.file_path,
-                cls.name = c.name,
-                cls.signature = c.signature,
-                cls.docstring = c.docstring,
-                cls.start_line = c.start_line,
-                cls.end_line = c.end_line
-            WITH cls, c
-            MATCH (file:File {id: c.file_id})
-            MERGE (file)-[:DEFINES]->(cls)
-            """
-            res = await session.run(classes_query, {"classes": classes_batch})
-            s = await res.consume()
+    # Classes Batch
+    if classes_batch:
+        classes_query = """
+        UNWIND $classes AS c
+        MERGE (cls:Class {id: c.id})
+        SET cls.repo_id = c.repo_id,
+            cls.file_path = c.file_path,
+            cls.name = c.name,
+            cls.signature = c.signature,
+            cls.docstring = c.docstring,
+            cls.start_line = c.start_line,
+            cls.end_line = c.end_line
+        WITH cls, c
+        MATCH (file:File {id: c.file_id})
+        MERGE (file)-[:DEFINES]->(cls)
+        """
+        for batch in _iter_batches(classes_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(classes_query, {"classes": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Methods Batch
-        if methods_batch:
-            methods_query = """
-            UNWIND $methods AS m
-            MERGE (meth:Method {id: m.id})
-            SET meth.repo_id = m.repo_id,
-                meth.file_path = m.file_path,
-                meth.name = m.name,
-                meth.parent_class = m.parent_class,
-                meth.signature = m.signature,
-                meth.docstring = m.docstring,
-                meth.start_line = m.start_line,
-                meth.end_line = m.end_line
-            WITH meth, m
-            MATCH (cls:Class {id: m.class_id})
-            MERGE (cls)-[:DEFINES]->(meth)
-            """
-            res = await session.run(methods_query, {"methods": methods_batch})
-            s = await res.consume()
+    # Methods Batch
+    if methods_batch:
+        methods_query = """
+        UNWIND $methods AS m
+        MERGE (meth:Method {id: m.id})
+        SET meth.repo_id = m.repo_id,
+            meth.file_path = m.file_path,
+            meth.name = m.name,
+            meth.parent_class = m.parent_class,
+            meth.signature = m.signature,
+            meth.docstring = m.docstring,
+            meth.start_line = m.start_line,
+            meth.end_line = m.end_line
+        WITH meth, m
+        MATCH (cls:Class {id: m.class_id})
+        MERGE (cls)-[:DEFINES]->(meth)
+        """
+        for batch in _iter_batches(methods_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(methods_query, {"methods": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Functions Batch
-        if functions_batch:
-            functions_query = """
-            UNWIND $functions AS fn
-            MERGE (func:Function {id: fn.id})
-            SET func.repo_id = fn.repo_id,
-                func.file_path = fn.file_path,
-                func.name = fn.name,
-                func.signature = fn.signature,
-                func.docstring = fn.docstring,
-                func.start_line = fn.start_line,
-                func.end_line = fn.end_line
-            WITH func, fn
-            MATCH (file:File {id: fn.file_id})
-            MERGE (file)-[:DEFINES]->(func)
-            """
-            res = await session.run(functions_query, {"functions": functions_batch})
-            s = await res.consume()
+    # Functions Batch
+    if functions_batch:
+        functions_query = """
+        UNWIND $functions AS fn
+        MERGE (func:Function {id: fn.id})
+        SET func.repo_id = fn.repo_id,
+            func.file_path = fn.file_path,
+            func.name = fn.name,
+            func.signature = fn.signature,
+            func.docstring = fn.docstring,
+            func.start_line = fn.start_line,
+            func.end_line = fn.end_line
+        WITH func, fn
+        MATCH (file:File {id: fn.file_id})
+        MERGE (file)-[:DEFINES]->(func)
+        """
+        for batch in _iter_batches(functions_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(functions_query, {"functions": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Interfaces Batch
-        if interfaces_batch:
-            interfaces_query = """
-            UNWIND $interfaces AS iface
-            MERGE (i:Interface {id: iface.id})
-            SET i.repo_id = iface.repo_id,
-                i.file_path = iface.file_path,
-                i.name = iface.name,
-                i.signature = iface.signature,
-                i.start_line = iface.start_line,
-                i.end_line = iface.end_line
-            WITH i, iface
-            MATCH (file:File {id: iface.file_id})
-            MERGE (file)-[:DEFINES]->(i)
-            """
-            res = await session.run(interfaces_query, {"interfaces": interfaces_batch})
-            s = await res.consume()
+    # Interfaces Batch
+    if interfaces_batch:
+        interfaces_query = """
+        UNWIND $interfaces AS iface
+        MERGE (i:Interface {id: iface.id})
+        SET i.repo_id = iface.repo_id,
+            i.file_path = iface.file_path,
+            i.name = iface.name,
+            i.signature = iface.signature,
+            i.start_line = iface.start_line,
+            i.end_line = iface.end_line
+        WITH i, iface
+        MATCH (file:File {id: iface.file_id})
+        MERGE (file)-[:DEFINES]->(i)
+        """
+        for batch in _iter_batches(interfaces_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(interfaces_query, {"interfaces": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Imports Batch
-        if imports_batch:
-            imports_query = """
-            UNWIND $imports AS imp
-            MERGE (import_node:Import {id: imp.id})
-            SET import_node.repo_id = imp.repo_id,
-                import_node.file_path = imp.file_path,
-                import_node.name = imp.name,
-                import_node.start_line = imp.start_line,
-                import_node.end_line = imp.end_line
-            WITH import_node, imp
-            MATCH (file:File {id: imp.file_id})
-            MERGE (file)-[:IMPORTS]->(import_node)
-            """
-            res = await session.run(imports_query, {"imports": imports_batch})
-            s = await res.consume()
+    # Imports Batch
+    if imports_batch:
+        imports_query = """
+        UNWIND $imports AS imp
+        MERGE (import_node:Import {id: imp.id})
+        SET import_node.repo_id = imp.repo_id,
+            import_node.file_path = imp.file_path,
+            import_node.name = imp.name,
+            import_node.start_line = imp.start_line,
+            import_node.end_line = imp.end_line
+        WITH import_node, imp
+        MATCH (file:File {id: imp.file_id})
+        MERGE (file)-[:IMPORTS]->(import_node)
+        """
+        for batch in _iter_batches(imports_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(imports_query, {"imports": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Code Chunks Batch
-        if chunks_batch:
-            chunks_query = """
-            UNWIND $chunks AS chk
-            MERGE (chunk:CodeChunk {id: chk.id})
-            SET chunk.repo_id = chk.repo_id,
-                chunk.file_path = chk.file_path,
-                chunk.kind = chk.kind,
-                chunk.symbol_name = chk.symbol_name,
-                chunk.start_line = chk.start_line,
-                chunk.end_line = chk.end_line,
-                chunk.content = chk.content,
-                chunk.context = chk.context,
-                chunk.token_count = chk.token_count
-            WITH chunk, chk
-            MATCH (file:File {id: chk.file_id})
-            MERGE (file)-[:HAS_CHUNK]->(chunk)
-            """
-            res = await session.run(chunks_query, {"chunks": chunks_batch})
-            s = await res.consume()
+    # Code Chunks Batch (bounded sub-batches to avoid Neo4j Aura read timeouts on large chunk payloads)
+    if chunks_batch:
+        chunks_query = """
+        UNWIND $chunks AS chk
+        MERGE (chunk:CodeChunk {id: chk.id})
+        SET chunk.repo_id = chk.repo_id,
+            chunk.file_path = chk.file_path,
+            chunk.kind = chk.kind,
+            chunk.symbol_name = chk.symbol_name,
+            chunk.start_line = chk.start_line,
+            chunk.end_line = chk.end_line,
+            chunk.content = chk.content,
+            chunk.context = chk.context,
+            chunk.token_count = chk.token_count
+        WITH chunk, chk
+        MATCH (file:File {id: chk.file_id})
+        MERGE (file)-[:HAS_CHUNK]->(chunk)
+        """
+        for batch in _iter_batches(chunks_batch, _DEFAULT_CHUNK_BATCH_SIZE):
+            s = await write(chunks_query, {"chunks": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Reliable CALLS Relationships
-        if calls_batch:
-            calls_query = """
-            UNWIND $calls AS c
-            MATCH (caller {repo_id: c.repo_id})
-            WHERE (caller:Function OR caller:Method) AND caller.file_path ENDS WITH c.file_id
-               OR (caller:Function AND caller.id STARTS WITH c.file_id AND caller.name = c.caller_name)
-               OR (caller:Method AND caller.id STARTS WITH c.file_id AND caller.name = c.caller_name)
-            MATCH (callee {repo_id: c.repo_id})
-            WHERE (callee:Function AND callee.id STARTS WITH c.file_id AND callee.name = c.callee_name)
-               OR (callee:Method AND callee.id STARTS WITH c.file_id AND callee.name = c.callee_name)
-            MERGE (caller)-[rel:CALLS {line: c.line}]->(callee)
-            """
-            # Direct exact caller/callee ID matching
-            exact_calls = []
-            for item in calls_batch:
-                f_id = item["file_id"]
-                exact_calls.append({
-                    "repo_id": item["repo_id"],
-                    "caller_id": f"{f_id}:function:{item['caller_name']}",
-                    "callee_id": f"{f_id}:function:{item['callee_name']}",
-                    "line": item["line"],
-                })
-            exact_calls_query = """
-            UNWIND $exact_calls AS call
-            MATCH (caller:Function {id: call.caller_id})
-            MATCH (callee:Function {id: call.callee_id})
-            MERGE (caller)-[rel:CALLS {line: call.line}]->(callee)
-            """
-            res = await session.run(exact_calls_query, {"exact_calls": exact_calls})
-            s = await res.consume()
+    # Reliable CALLS Relationships
+    if calls_batch:
+        calls_query = """
+        UNWIND $calls AS call
+        MATCH (caller {id: call.caller_id})
+        MATCH (callee {id: call.callee_id})
+        MERGE (caller)-[rel:CALLS {line: call.line}]->(callee)
+        """
+        for batch in _iter_batches(calls_batch, _DEFAULT_EDGE_BATCH_SIZE):
+            s = await write(calls_query, {"calls": batch})
             relationships_created += s.counters.relationships_created
 
-        # File-to-File IMPORTS Batch
-        if file_imports_batch:
-            file_imports_query = """
-            UNWIND $file_imports AS fi
-            MATCH (source:File {id: fi.source_id})
-            MATCH (target:File {id: fi.target_id})
-            MERGE (source)-[rel:IMPORTS {line: fi.line}]->(target)
-            """
-            res = await session.run(file_imports_query, {"file_imports": file_imports_batch})
-            s = await res.consume()
+    # Class / Interface INHERITS Relationships
+    if resolved_inherits_batch:
+        inherits_query = """
+        UNWIND $inherits AS inh
+        MATCH (child {id: inh.child_id})
+        MATCH (parent {id: inh.parent_id})
+        MERGE (child)-[rel:INHERITS]->(parent)
+        """
+        for batch in _iter_batches(resolved_inherits_batch, _DEFAULT_EDGE_BATCH_SIZE):
+            s = await write(inherits_query, {"inherits": batch})
+            relationships_created += s.counters.relationships_created
+
+    # File-to-File IMPORTS Batch
+    if file_imports_batch:
+        file_imports_query = """
+        UNWIND $file_imports AS fi
+        MATCH (source:File {id: fi.source_id})
+        MATCH (target:File {id: fi.target_id})
+        MERGE (source)-[rel:IMPORTS {line: fi.line}]->(target)
+        """
+        for batch in _iter_batches(file_imports_batch, _DEFAULT_EDGE_BATCH_SIZE):
+            s = await write(file_imports_query, {"file_imports": batch})
             relationships_created += s.counters.relationships_created
 
     duration_ms = round((time.time() - start_time) * 1000, 2)
@@ -715,8 +965,8 @@ async def ingest_repository_graph(
 
 async def get_graph_stats(driver: AsyncDriver, repo_id: str, database: str | None = None) -> GraphStatsResponse:
     """Fetch aggregated count statistics for a repository's knowledge graph."""
-    clean_id = (repo_id or "").strip().lower()
-    repo_ids = get_candidate_repo_ids(repo_id)
+    clean_id = normalize_repo_id(repo_id)
+    repo_ids = [clean_id]
     kwargs = {"database": database} if database else {}
 
     node_counts: dict[str, int] = {}
@@ -779,13 +1029,51 @@ async def get_graph_elements(
     database: str | None = None,
 ) -> GraphElementsResponse:
     """Fetch nodes and edges for knowledge graph visualization matching the frontend schema."""
-    clean_id = (repo_id or "").strip().lower()
-    repo_ids = get_candidate_repo_ids(repo_id)
+    clean_id = normalize_repo_id(repo_id)
+    repo_ids = [clean_id]
     kwargs = {"database": database} if database else {}
 
     nodes_map: dict[str, GraphNode] = {}
     edges_list: list[GraphEdge] = []
     seen_edges: set[str] = set()
+
+    def _add_node_if_missing(node_obj, labels_list=None):
+        if not node_obj:
+            return
+        n_id = node_obj.get("id", str(node_obj.element_id))
+        if not n_id or n_id in nodes_map:
+            return
+        labels_set = set(labels_list or [])
+        if "File" in labels_set:
+            n_kind = "file"
+        elif "Class" in labels_set:
+            n_kind = "class"
+        elif "Method" in labels_set:
+            n_kind = "method"
+        elif "Function" in labels_set:
+            n_kind = "function"
+        elif "Interface" in labels_set:
+            n_kind = "interface"
+        elif "Import" in labels_set:
+            n_kind = "import"
+        elif labels_list:
+            n_kind = labels_list[0].lower()
+        else:
+            n_kind = "symbol"
+
+        path = node_obj.get("path") or node_obj.get("file_path") or ""
+        label = node_obj.get("name") or (path.split("/")[-1] if "/" in path else path) or n_id
+        nodes_map[n_id] = GraphNode(
+            id=n_id,
+            label=label,
+            kind=n_kind,
+            file=path,
+            start_line=node_obj.get("start_line"),
+            end_line=node_obj.get("end_line"),
+            signature=node_obj.get("signature"),
+            docstring=node_obj.get("docstring"),
+            language=node_obj.get("language"),
+        )
 
     # Query 1: File nodes (essential for file card layout)
     files_query = """
@@ -826,6 +1114,16 @@ async def get_graph_elements(
     # Query 5: Structural DEFINES relationships (File->Symbol, Class->Method)
     defines_query = """
     MATCH (source)-[r:DEFINES]->(target)
+    WHERE source.repo_id IN $repo_ids AND target.repo_id IN $repo_ids
+    RETURN source, labels(source) AS s_labels,
+           r,
+           target, labels(target) AS t_labels
+    LIMIT $limit
+    """
+
+    # Query 6: Class / Interface INHERITS hierarchy
+    inherits_query = """
+    MATCH (source)-[r:INHERITS]->(target)
     WHERE source.repo_id IN $repo_ids AND target.repo_id IN $repo_ids
     RETURN source, labels(source) AS s_labels,
            r,
@@ -895,22 +1193,8 @@ async def get_graph_elements(
                             properties={"line": r_rel.get("line")} if r_rel and r_rel.get("line") else {},
                         )
                     )
-                if s_id not in nodes_map:
-                    s_path = s_node.get("path", s_id)
-                    nodes_map[s_id] = GraphNode(
-                        id=s_id,
-                        label=s_path.split("/")[-1] if "/" in s_path else s_path,
-                        kind="file",
-                        file=s_path,
-                    )
-                if t_id not in nodes_map:
-                    t_path = t_node.get("path", t_id)
-                    nodes_map[t_id] = GraphNode(
-                        id=t_id,
-                        label=t_path.split("/")[-1] if "/" in t_path else t_path,
-                        kind="file",
-                        file=t_path,
-                    )
+                _add_node_if_missing(s_node, ["File"])
+                _add_node_if_missing(t_node, ["File"])
 
         # 4. Load CALLS edges
         c_res = await session.run(calls_query, {"repo_ids": repo_ids, "limit": limit})
@@ -933,6 +1217,8 @@ async def get_graph_elements(
                             properties={"line": r_rel.get("line")} if r_rel and r_rel.get("line") else {},
                         )
                     )
+                _add_node_if_missing(s_node, record.get("s_labels"))
+                _add_node_if_missing(t_node, record.get("t_labels"))
 
         # 5. Load DEFINES edges
         d_res = await session.run(defines_query, {"repo_ids": repo_ids, "limit": limit})
@@ -955,6 +1241,35 @@ async def get_graph_elements(
                             properties={"line": r_rel.get("line")} if r_rel and r_rel.get("line") else {},
                         )
                     )
+                _add_node_if_missing(s_node, record.get("s_labels"))
+                _add_node_if_missing(t_node, record.get("t_labels"))
+
+        # 6. Load INHERITS edges
+        inh_res = await session.run(inherits_query, {"repo_ids": repo_ids, "limit": limit})
+        async for record in inh_res:
+            s_node = record["source"]
+            t_node = record["target"]
+            r_rel = record["r"]
+            s_id = s_node.get("id", str(s_node.element_id))
+            t_id = t_node.get("id", str(t_node.element_id))
+            if s_id and t_id:
+                edge_id = f"{s_id}->INHERITS->{t_id}"
+                if edge_id not in seen_edges:
+                    seen_edges.add(edge_id)
+                    edges_list.append(
+                        GraphEdge(
+                            id=edge_id,
+                            source=s_id,
+                            target=t_id,
+                            kind="INHERITS",
+                            properties={"line": r_rel.get("line")} if r_rel and r_rel.get("line") else {},
+                        )
+                    )
+                _add_node_if_missing(s_node, record.get("s_labels"))
+                _add_node_if_missing(t_node, record.get("t_labels"))
+
+    # Strictly filter out any edges referencing missing nodes
+    edges_list = [e for e in edges_list if e.source in nodes_map and e.target in nodes_map]
 
     nodes_list = list(nodes_map.values())
     return GraphElementsResponse(

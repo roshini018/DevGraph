@@ -1,0 +1,4 @@
+{
+  "summary": "The pull request adds an optional keyword argument `insured` to the `quote_shipping` function to include parcel insurance fees.",
+  "findings": []
+}

@@ -1,0 +1,22 @@
+{
+  "number": 2,
+  "title": "Add backward-compatible opt-in insurance",
+  "description": "This independent compatibility control adds keyword-only insured=False so existing callers remain valid and tests both the unchanged default quote and the explicit insurance surcharge. Six local unit tests passed. Keep this PR open for comparison.",
+  "author": "roshini018",
+  "created_at": "2026-12-06T06:29:23Z",
+  "updated_at": "2026-12-06T06:29:23Z",
+  "status": "open",
+  "merged_at": null,
+  "base": {
+    "ref": "main",
+    "sha": "e208ba88edd2983b5330a85102859ec294548460"
+  },
+  "head": {
+    "ref": "compatible-insurance",
+    "sha": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+  },
+  "changed_files": 2,
+  "additions": 10,
+  "deletions": 3,
+  "url": "https://github.com/roshini018/parcel-desk-demo/pull/2"
+}

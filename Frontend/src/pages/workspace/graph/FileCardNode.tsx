@@ -1,151 +1,213 @@
-import React from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { FileCode, Braces, Hash, Zap, Box } from 'lucide-react';
+import React, { memo } from 'react';
+import { Handle, Position, useStore, type NodeProps, type ReactFlowState } from '@xyflow/react';
+import {
+  FileCode2,
+  Box,
+  Braces,
+  Workflow,
+  Shapes,
+  Package,
+  FolderClosed,
+  Hash,
+  ChevronRight,
+} from 'lucide-react';
+import type { SymbolKind } from '../../../types/api';
+import { NODE_STYLE_META } from './graphTheme';
 
 export interface FileCardData extends Record<string, unknown> {
+  nodeId: string;
   fileName: string;
   folderPrefix?: string;
   fullPath: string;
+  folderKey?: string;
+  kind: SymbolKind;
+  language?: string;
+  inDegree: number;
+  outDegree: number;
   connCount: number;
-  symbols: Array<{ name: string; kind: 'function' | 'class' | 'method' | 'variable' | string }>;
-  showSymbols: boolean;
+  symbolsCount?: number;
+  startLine?: number;
+  isCollapsedCluster?: boolean;
+  collapsedFilesCount?: number;
   isSelected?: boolean;
+  isFocusedTarget?: boolean;
   isNeighbor?: boolean;
   isDimmed?: boolean;
+  isSearchMatch?: boolean;
+  onToggleFolder?: (folderKey: string) => void;
 }
 
-const kindIcon = (kind: string) => {
-  switch (kind) {
-    case 'class':     return <Box className="w-2.5 h-2.5 text-amber-400" />;
-    case 'method':    return <Zap className="w-2.5 h-2.5 text-violet-400" />;
-    case 'variable':  return <Hash className="w-2.5 h-2.5 text-sky-400" />;
-    default:          return <Braces className="w-2.5 h-2.5 text-emerald-400" />;
-  }
+type ZoomTier = 'far' | 'mid' | 'close';
+
+const selectZoomTier = (state: ReactFlowState): ZoomTier => {
+  const zoom = state.transform[2];
+  if (zoom < 0.45) return 'far';
+  if (zoom < 0.8) return 'mid';
+  return 'close';
 };
 
-const kindColor = (kind: string) => {
+function renderNodeIcon(kind: SymbolKind, isCollapsed: boolean, className: string) {
+  if (isCollapsed) return <FolderClosed className={className} />;
   switch (kind) {
-    case 'class':    return 'bg-amber-500/10 text-amber-300 border-amber-500/20';
-    case 'method':   return 'bg-violet-500/10 text-violet-300 border-violet-500/20';
-    case 'variable': return 'bg-sky-500/10 text-sky-300 border-sky-500/20';
-    default:         return 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20';
+    case 'class':
+      return <Box className={className} />;
+    case 'method':
+      return <Workflow className={className} />;
+    case 'interface':
+      return <Shapes className={className} />;
+    case 'import':
+      return <Package className={className} />;
+    case 'variable':
+      return <Hash className={className} />;
+    case 'function':
+      return <Braces className={className} />;
+    case 'file':
+    case 'module':
+    default:
+      return <FileCode2 className={className} />;
   }
-};
+}
 
-export const FileCardNode: React.FC<NodeProps> = ({ data, selected }) => {
-  const cardData = data as unknown as FileCardData;
-  const isSelected = selected || cardData.isSelected;
-  const isDimmed = cardData.isDimmed && !isSelected && !cardData.isNeighbor;
-  const isNeighbor = cardData.isNeighbor && !isSelected;
+const FileCardNodeInner: React.FC<NodeProps> = ({ data, selected }) => {
+  const card = data as unknown as FileCardData;
+  const zoomTier = useStore(selectZoomTier);
 
-  // Determine file extension to color the icon
-  const ext = cardData.fileName.split('.').pop()?.toLowerCase() || '';
-  const isPy = ext === 'py';
-  const isTs = ext === 'ts' || ext === 'tsx';
-  const isJs = ext === 'js' || ext === 'jsx';
-  const iconColor = isSelected
-    ? 'text-indigo-300'
-    : isPy
-    ? 'text-blue-400'
-    : isTs
-    ? 'text-sky-400'
-    : isJs
-    ? 'text-yellow-400'
-    : 'text-slate-400';
+  const isCollapsed = Boolean(card.isCollapsedCluster);
+  const kind: SymbolKind = card.kind || 'file';
+  const meta = isCollapsed
+    ? NODE_STYLE_META.module_cluster
+    : NODE_STYLE_META[kind] || NODE_STYLE_META.file;
+
+  const isSelected = Boolean(selected || card.isSelected || card.isFocusedTarget);
+  const isNeighbor = Boolean(card.isNeighbor && !isSelected);
+  const isSearchMatch = Boolean(card.isSearchMatch && !isSelected);
+  const isDimmed = Boolean(card.isDimmed && !isSelected && !isNeighbor && !isSearchMatch);
+
+  const containerSurface = isSelected
+    ? 'bg-surface border-green-bright ring-1 ring-green-bright/35'
+    : isSearchMatch
+    ? 'bg-surface border-ember ring-1 ring-ember/40'
+    : isNeighbor
+    ? 'bg-raised border-line-strong'
+    : isCollapsed
+    ? 'bg-surface border-dashed border-line-strong hover:border-slate'
+    : 'bg-raised border-line hover:border-line-strong hover:bg-[#1B1B1B]';
+
+  const dimensionsClass = isCollapsed
+    ? 'w-[236px] min-h-[72px]'
+    : 'w-[224px] min-h-[62px]';
 
   return (
     <div
       className={[
-        'relative rounded-xl border transition-all duration-200 select-none font-sans shadow-md',
-        'min-w-[200px] max-w-[280px]',
-        isSelected
-          ? 'border-indigo-400 ring-2 ring-indigo-500/40 bg-indigo-950/60 shadow-indigo-500/20 shadow-lg'
-          : isNeighbor
-          ? 'border-indigo-700/60 bg-slate-900/80'
-          : 'border-slate-700/60 bg-slate-900/70 hover:border-slate-500 hover:bg-slate-800/80',
-        isDimmed ? 'opacity-20 pointer-events-none' : 'opacity-100',
+        'relative rounded-md border border-l-[3px] select-none font-sans transition-all duration-150',
+        dimensionsClass,
+        meta.accentBorderClass,
+        containerSurface,
+        isDimmed ? 'opacity-20' : 'opacity-100',
       ].join(' ')}
     >
-      {/* Handles — directional anchor points on all four sides */}
-      <Handle id="top-target" type="target" position={Position.Top}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="top-source" type="source" position={Position.Top}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="bottom-target" type="target" position={Position.Bottom}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="bottom-source" type="source" position={Position.Bottom}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="left-target" type="target" position={Position.Left}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="left-source" type="source" position={Position.Left}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="right-target" type="target" position={Position.Right}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
-      <Handle id="right-source" type="source" position={Position.Right}
-        className="!w-2 !h-2 !bg-transparent !border-0 !opacity-0" />
+      {/* Anchor Handles */}
+      <Handle id="top-target" type="target" position={Position.Top} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="top-source" type="source" position={Position.Top} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="bottom-target" type="target" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="bottom-source" type="source" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="left-target" type="target" position={Position.Left} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="left-source" type="source" position={Position.Left} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="right-target" type="target" position={Position.Right} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
+      <Handle id="right-source" type="source" position={Position.Right} className="!w-1.5 !h-1.5 !opacity-0 !border-0" />
 
-      {/* Top accent stripe */}
-      {isSelected && (
-        <div className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-indigo-400 via-violet-400 to-indigo-400 rounded-t-xl" />
-      )}
-
-      {/* Card Header */}
-      <div className="px-3 pt-3 pb-2.5">
+      <div className="px-3 py-2.5 flex flex-col justify-between gap-1.5">
+        {/* Top Row: Icon + Primary Name + Degree / Expand */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className={`shrink-0 p-1 rounded-md ${isSelected ? 'bg-indigo-500/20' : 'bg-slate-800'}`}>
-              <FileCode className={`w-4 h-4 ${iconColor}`} />
-            </div>
+            <span className="shrink-0 flex items-center justify-center">
+              {renderNodeIcon(
+                kind,
+                isCollapsed,
+                `w-4 h-4 ${isSelected ? 'text-green-bright' : meta.iconColorClass}`
+              )}
+            </span>
+
             <div className="min-w-0">
-              {cardData.folderPrefix && (
-                <div className="text-[10px] font-mono text-slate-500 truncate leading-none mb-0.5">
-                  {cardData.folderPrefix}
+              {zoomTier === 'close' && card.folderPrefix && !isCollapsed && (
+                <div className="text-[10px] font-mono text-subtle truncate leading-none mb-1">
+                  {card.folderPrefix}
                 </div>
               )}
-              <div className={`text-sm font-semibold font-mono truncate leading-tight ${
-                isSelected ? 'text-indigo-200' : 'text-slate-100'
-              }`}>
-                {cardData.fileName}
+              <div
+                className={[
+                  'font-mono font-semibold truncate leading-tight',
+                  zoomTier === 'far' ? 'text-[14px]' : 'text-[12.5px]',
+                  isSelected ? 'text-text' : 'text-text',
+                ].join(' ')}
+                title={card.fullPath || card.fileName}
+              >
+                {card.fileName}
               </div>
             </div>
           </div>
 
-          {/* Connection count */}
-          <span
-            className={`shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border ${
-              isSelected
-                ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30'
-                : cardData.connCount > 5
-                ? 'bg-slate-800 text-slate-300 border-slate-600'
-                : 'bg-slate-800/60 text-slate-500 border-slate-700/60'
-            }`}
-            title={`${cardData.connCount} connections`}
-          >
-            {cardData.connCount}
-          </span>
+          {isCollapsed && card.onToggleFolder && card.folderKey ? (
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                card.onToggleFolder?.(card.folderKey!);
+              }}
+              className="nodrag nopan shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-raised border border-line hover:border-line-strong text-[10px] font-mono text-muted hover:text-text transition-colors"
+              title="Expand folder"
+            >
+              <span>{card.collapsedFilesCount ?? 0}</span>
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          ) : (
+            zoomTier !== 'far' && card.connCount > 0 && (
+              <span
+                className={[
+                  'shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono border leading-none',
+                  isSelected
+                    ? 'bg-green-soft text-green-bright border-green/40'
+                    : 'bg-surface text-muted border-line',
+                ].join(' ')}
+                title={`${card.inDegree} incoming · ${card.outDegree} outgoing`}
+              >
+                {card.connCount}
+              </span>
+            )
+          )}
         </div>
-      </div>
 
-      {/* Symbol list — shown in symbols mode */}
-      {cardData.showSymbols && cardData.symbols.length > 0 && (
-        <div className="px-3 pb-3 pt-0 border-t border-slate-700/40 mt-0.5">
-          <div className="pt-2 space-y-1">
-            {cardData.symbols.slice(0, 5).map((sym, i) => (
-              <div key={i} className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded-md border text-[10px] font-mono ${kindColor(sym.kind)}`}>
-                {kindIcon(sym.kind)}
-                <span className="truncate">{sym.name}</span>
-              </div>
-            ))}
-            {cardData.symbols.length > 5 && (
-              <div className="text-[10px] font-mono text-slate-600 text-center pt-0.5">
-                +{cardData.symbols.length - 5} more
-              </div>
+        {/* Bottom Metadata Row (hidden when zoomed far out for clarity) */}
+        {zoomTier !== 'far' && (
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`px-1.5 py-[1px] rounded border text-[9px] tracking-wider uppercase ${meta.badgeClass}`}
+              >
+                {isCollapsed ? 'FOLDER' : meta.shortLabel}
+              </span>
+
+              {zoomTier === 'close' && !isCollapsed && typeof card.startLine === 'number' && (
+                <span className="text-subtle">L{card.startLine}</span>
+              )}
+
+              {zoomTier === 'close' && !isCollapsed && kind === 'file' && (card.symbolsCount ?? 0) > 0 && (
+                <span className="text-subtle truncate">{card.symbolsCount} sym</span>
+              )}
+            </div>
+
+            {zoomTier === 'close' && (card.inDegree > 0 || card.outDegree > 0) && (
+              <span className="text-subtle shrink-0">
+                ↓{card.inDegree} ↑{card.outDegree}
+              </span>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };
 
+export const FileCardNode = memo(FileCardNodeInner);
 export default FileCardNode;

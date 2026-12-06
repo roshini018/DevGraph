@@ -25,6 +25,9 @@ class ParsedSymbol(BaseModel):
     parent: str | None = Field(
         None, description="Parent container, such as enclosing class name"
     )
+    inherits: list[str] = Field(
+        default_factory=list, description="Base class names or extended interfaces"
+    )
 
 
 class CodeChunk(BaseModel):
@@ -36,7 +39,7 @@ class CodeChunk(BaseModel):
         ...,
         description="Stable deterministic ID based on repo, path, kind, symbol, and range",
     )
-    repo_id: str = Field("", description="Repository identifier (e.g. 'owner-repo')")
+    repo_id: str = Field("", description="Canonical repository identifier (e.g. 'owner/repo')")
     file_path: str = Field(..., description="Repository-relative file path")
     language: str = Field(..., description="Programming language name")
     kind: str = Field(
@@ -248,6 +251,10 @@ class GraphIndexSummary(BaseModel):
     symbols_indexed: int = Field(0, description="Total symbols ingested")
     chunks_indexed: int = Field(0, description="Total code chunks ingested")
     duration_ms: float = Field(0.0, description="Total execution duration in milliseconds")
+    warnings: list[str] = Field(default_factory=list)
+    indexed_commit_sha: str | None = None
+    indexed_branch: str | None = None
+    index_partial: bool | None = None
     files_failed: int = Field(0, description="Files that failed to fetch or parse")
     failed_files: list[dict[str, str]] = Field(
         default_factory=list, description="List of failed files with path and reason"

@@ -1,0 +1,16 @@
+{
+  "proposals": [
+    {
+      "proposal": 1,
+      "decision": "accepted",
+      "finding_id": "583f248fcada533a9893b61074b62dfe"
+    },
+    {
+      "proposal": 2,
+      "decision": "deduplicated",
+      "finding_id": "59dc0f5ef60651f0a028b6e3d3c952d1"
+    }
+  ],
+  "accepted": 1,
+  "rejected": 1
+}

@@ -1,0 +1,97 @@
+[
+  {
+    "path": "parcel_desk/shipping/rates.py",
+    "status": "complete",
+    "message": null,
+    "diff_base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+    "head_sha": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d",
+    "symbols": [
+      {
+        "status": "modified",
+        "old": {
+          "path": "parcel_desk/shipping/rates.py",
+          "name": "quote_shipping",
+          "kind": "function",
+          "parent": null,
+          "signature": "def quote_shipping(weight_grams: int, zone: str) -> int:",
+          "start_line": 6,
+          "end_line": 12,
+          "commit": "e208ba88edd2983b5330a85102859ec294548460"
+        },
+        "new": {
+          "path": "parcel_desk/shipping/rates.py",
+          "name": "quote_shipping",
+          "kind": "function",
+          "parent": null,
+          "signature": "def quote_shipping(weight_grams: int, zone: str, *, insured: bool = False) -> int:",
+          "start_line": 6,
+          "end_line": 14,
+          "commit": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+        },
+        "graph_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping"
+      }
+    ],
+    "graph": {
+      "status": "matched_revision",
+      "branch": "main",
+      "commit": "e208ba88edd2983b5330a85102859ec294548460",
+      "file_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "indexed_side": "old"
+    }
+  },
+  {
+    "path": "tests/test_shipping.py",
+    "status": "complete",
+    "message": null,
+    "diff_base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+    "head_sha": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d",
+    "symbols": [
+      {
+        "status": "modified",
+        "old": {
+          "path": "tests/test_shipping.py",
+          "name": "ShippingTests",
+          "kind": "class",
+          "parent": null,
+          "signature": "class ShippingTests(unittest.TestCase):",
+          "start_line": 8,
+          "end_line": 24,
+          "commit": "e208ba88edd2983b5330a85102859ec294548460"
+        },
+        "new": {
+          "path": "tests/test_shipping.py",
+          "name": "ShippingTests",
+          "kind": "class",
+          "parent": null,
+          "signature": "class ShippingTests(unittest.TestCase):",
+          "start_line": 9,
+          "end_line": 29,
+          "commit": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+        },
+        "graph_id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests"
+      },
+      {
+        "status": "added",
+        "old": null,
+        "new": {
+          "path": "tests/test_shipping.py",
+          "name": "test_insurance_is_opt_in",
+          "kind": "method",
+          "parent": "ShippingTests",
+          "signature": "def test_insurance_is_opt_in(self):",
+          "start_line": 27,
+          "end_line": 29,
+          "commit": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+        },
+        "graph_id": null
+      }
+    ],
+    "graph": {
+      "status": "matched_revision",
+      "branch": "main",
+      "commit": "e208ba88edd2983b5330a85102859ec294548460",
+      "file_id": "roshini018/parcel-desk-demo:tests/test_shipping.py",
+      "indexed_side": "old"
+    }
+  }
+]

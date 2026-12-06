@@ -1,0 +1,17 @@
+{
+  "repo_id": "roshini018/parcel-desk-demo",
+  "files_indexed": 8,
+  "nodes_created": 45,
+  "relationships_created": 60,
+  "symbols_indexed": 20,
+  "chunks_indexed": 17,
+  "duration_ms": 1441.74,
+  "warnings": [],
+  "indexed_commit_sha": null,
+  "indexed_branch": null,
+  "index_partial": null,
+  "files_failed": 0,
+  "failed_files": [],
+  "success": true,
+  "error": null
+}

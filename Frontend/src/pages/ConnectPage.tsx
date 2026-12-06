@@ -66,12 +66,14 @@ export const ConnectPage: React.FC = () => {
     if (error) {
       // Strip error params from URL promptly
       window.history.replaceState({}, document.title, window.location.pathname);
-      if (error === 'access_denied') {
-        setState('cancelled');
-      } else {
-        setErrorMessage(errorDescription || error);
-        setState('denied');
-      }
+      queueMicrotask(() => {
+        if (error === 'access_denied') {
+          setState('cancelled');
+        } else {
+          setErrorMessage(errorDescription || error);
+          setState('denied');
+        }
+      });
       return;
     }
 
@@ -94,8 +96,10 @@ export const ConnectPage: React.FC = () => {
       // Strip OAuth query parameters immediately from the browser URL to keep URL clean
       window.history.replaceState({}, document.title, window.location.pathname);
 
-      setState('connecting');
-      exchangeGithubCode(code, stateParam || undefined)
+      Promise.resolve().then(() => {
+        setState('connecting');
+        return exchangeGithubCode(code, stateParam || undefined);
+      })
         .then(({ user: authUser }) => {
           sessionStorage.setItem(processedKey, 'done');
           setUser(authUser);
@@ -167,7 +171,8 @@ export const ConnectPage: React.FC = () => {
     try {
       const repo = await analyzePublicRepo(publicUrl);
       setSelectedRepo(repo);
-      navigate(`/w/${encodeURIComponent(repo.full_name || repo.id)}`);
+
+      navigate(`/w/${encodeURIComponent(repo.full_name || repo.id)}/graph`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to analyze repository.';
       setPublicUrlError(msg);
@@ -199,7 +204,7 @@ export const ConnectPage: React.FC = () => {
         <div className="p-3 rounded bg-raised/60 border border-line flex items-start gap-2.5 text-xs">
           <Lock className="w-3.5 h-3.5 text-green-bright shrink-0 mt-0.5" />
           <div className="text-subtle text-[11px] leading-relaxed">
-            DevGraph reads your code with read-only access and never runs it. Indexed code snippets are stored in the project's database to answer your questions.
+            DevGraph uses GitHub to read repository code and never runs it. Indexed code snippets are stored in the project's database to answer your questions.
           </div>
         </div>
 

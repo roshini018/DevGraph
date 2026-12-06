@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import React, { lazy, Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Sparkles, PanelLeftOpen, X } from 'lucide-react';
 import { WorkspaceTopBar } from './WorkspaceTopBar';
 import { LeftExplorerPanel } from './LeftExplorerPanel';
@@ -7,6 +7,8 @@ import { RightAIPanel } from './RightAIPanel';
 import { useAppStore } from '../../store/useAppStore';
 import { Tooltip } from '../ui/Tooltip';
 import { Button } from '../ui/Button';
+
+const PullReviewPage = lazy(() => import('../../pages/workspace/PullReviewPage').then(module => ({ default: module.PullReviewPage })));
 
 export const WorkspaceLayout: React.FC = () => {
   const location = useLocation();
@@ -21,6 +23,15 @@ export const WorkspaceLayout: React.FC = () => {
     selectedRepo,
   } = useAppStore();
 
+  const currentView = location.pathname.replace(/\/+$/, '');
+  const isPullReview = currentView.endsWith('/pulls');
+  const showSidePanels = !isPullReview && !currentView.endsWith('/assistant');
+  const { repoId } = useParams();
+  const [pullWorkspace, setPullWorkspace] = useState({ repoId, visited: isPullReview });
+  if (pullWorkspace.repoId !== repoId || (isPullReview && !pullWorkspace.visited)) {
+    setPullWorkspace({ repoId, visited: isPullReview });
+  }
+  const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
   const searchParams = new URLSearchParams(location.search);
   const isSample =
     searchParams.get('sample') === 'true' ||
@@ -92,7 +103,7 @@ export const WorkspaceLayout: React.FC = () => {
   }, [isDraggingLeft, isDraggingRight, setLeftWidth, setRightWidth]);
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-bg text-text font-sans select-none">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-text font-sans select-none">
       {/* Sample Data Banner */}
       {isSample && !dismissSampleBanner && (
         <div className="h-7 bg-raised border-b border-line px-3 flex items-center justify-between text-[11px] font-mono text-muted shrink-0 z-40">
@@ -127,11 +138,11 @@ export const WorkspaceLayout: React.FC = () => {
       {/* Main Multi-Panel Workspace Body */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* Left Explorer Panel (260px default) */}
-        {panelStates.leftOpen ? (
+        {showSidePanels && (panelStates.leftOpen || mobileExplorerOpen ? (
           <>
             <div
               style={{ width: `${panelStates.leftWidth}px` }}
-              className="h-full shrink-0"
+              className={`h-full max-w-[85vw] shrink-0 ${mobileExplorerOpen ? 'absolute inset-y-0 left-0 z-30 shadow-xl' : 'hidden'} ${panelStates.leftOpen ? 'md:relative md:block' : 'md:hidden'}`}
             >
               <LeftExplorerPanel />
             </div>
@@ -139,7 +150,7 @@ export const WorkspaceLayout: React.FC = () => {
             {/* Draggable 1px Left Gutter */}
             <div
               onMouseDown={handleMouseDownLeft}
-              className="w-1 bg-transparent hover:bg-line-strong active:bg-green-bright transition-colors cursor-col-resize shrink-0 z-20 -mx-0.5"
+              className={`hidden w-1 bg-transparent hover:bg-line-strong active:bg-green-bright transition-colors cursor-col-resize shrink-0 z-20 -mx-0.5 ${panelStates.leftOpen ? 'md:block' : ''}`}
               role="separator"
               aria-orientation="vertical"
               aria-label="Resize Left Explorer"
@@ -147,7 +158,7 @@ export const WorkspaceLayout: React.FC = () => {
           </>
         ) : (
           /* Reopen Left Explorer tab */
-          <div className="absolute top-2 left-2 z-20">
+          <div className="absolute top-2 left-2 z-20 hidden md:block">
             <Tooltip content="Open Explorer" side="right">
               <button
                 type="button"
@@ -159,18 +170,32 @@ export const WorkspaceLayout: React.FC = () => {
               </button>
             </Tooltip>
           </div>
+        ))}
+        {showSidePanels && (
+          <button type="button" aria-label={mobileExplorerOpen ? 'Close mobile explorer' : 'Open mobile explorer'}
+            aria-expanded={mobileExplorerOpen} onClick={() => setMobileExplorerOpen(open => !open)}
+            className="absolute bottom-3 left-3 z-40 rounded border border-line bg-surface p-1.5 text-text md:hidden">
+            {mobileExplorerOpen ? <X size={16} /> : <PanelLeftOpen size={16} />}
+          </button>
         )}
 
         {/* Center Main Work Area */}
         <main
           role="main"
-          className="flex-1 h-full overflow-hidden flex flex-col bg-ide relative"
+          className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-ide"
         >
-          <Outlet />
+          {!isPullReview && <Outlet />}
+          {pullWorkspace.visited && (
+            <div key={repoId} hidden={!isPullReview} className={isPullReview ? 'h-full min-h-0' : undefined}>
+              <Suspense fallback={<p role="status" className="p-4 text-sm text-muted">Loading PR Review…</p>}>
+                <PullReviewPage />
+              </Suspense>
+            </div>
+          )}
 
           {/* Floating 'Ask AI' button when right panel is collapsed */}
-          {!panelStates.rightOpen && (
-            <div className="absolute bottom-4 right-4 z-30">
+          {showSidePanels && !panelStates.rightOpen && (
+            <div className="absolute bottom-4 right-4 z-30 hidden md:block">
               <Tooltip content="Reopen AI Assistant" side="left">
                 <Button
                   variant="secondary"
@@ -187,12 +212,12 @@ export const WorkspaceLayout: React.FC = () => {
         </main>
 
         {/* Right AI Assistant Panel (340px default) */}
-        {panelStates.rightOpen && (
+        {showSidePanels && panelStates.rightOpen && (
           <>
             {/* Draggable 1px Right Gutter */}
             <div
               onMouseDown={handleMouseDownRight}
-              className="w-1 bg-transparent hover:bg-line-strong active:bg-green-bright transition-colors cursor-col-resize shrink-0 z-20 -mx-0.5"
+              className="hidden w-1 bg-transparent hover:bg-line-strong active:bg-green-bright transition-colors cursor-col-resize shrink-0 z-20 -mx-0.5 md:block"
               role="separator"
               aria-orientation="vertical"
               aria-label="Resize AI Panel"
@@ -200,7 +225,7 @@ export const WorkspaceLayout: React.FC = () => {
 
             <div
               style={{ width: `${panelStates.rightWidth}px` }}
-              className="h-full shrink-0"
+              className="hidden h-full shrink-0 md:block"
             >
               <RightAIPanel />
             </div>

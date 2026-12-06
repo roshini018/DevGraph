@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Sparkles,
   PanelRightClose,
@@ -45,7 +45,10 @@ export const RightAIPanel: React.FC = () => {
     selectedRepo,
   } = useAppStore();
 
-  const repoId = selectedRepo?.repo_name || 'my-store';
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'default';
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -72,9 +75,11 @@ export const RightAIPanel: React.FC = () => {
     });
 
     setLoading(true);
+    const requestRepo = useAppStore.getState().selectedRepo?.full_name;
 
     try {
       const result = await ask(prompt, repoId);
+      if (useAppStore.getState().selectedRepo?.full_name !== requestRepo) return;
       addMessage({
         sender: 'assistant',
         content: result.answer,
@@ -83,8 +88,9 @@ export const RightAIPanel: React.FC = () => {
         citations: result.citations,
       });
     } catch (err: unknown) {
+      if (useAppStore.getState().selectedRepo?.full_name !== requestRepo) return;
       setLastFailedPrompt(prompt);
-      setErrorState('Failed to query codebase index. Please check network and retry.');
+      setErrorState(err instanceof Error ? err.message : 'Failed to query codebase index. Please check network and retry.');
     } finally {
       setLoading(false);
     }
@@ -149,7 +155,7 @@ export const RightAIPanel: React.FC = () => {
           <Tooltip content="Open full assistant screen" side="bottom">
             <button
               type="button"
-              onClick={() => navigate(`/w/${repoId}/assistant`)}
+              onClick={() => navigate(`/w/${encodeURIComponent(repoId)}/assistant`)}
               className="text-subtle hover:text-text p-1 rounded transition-colors"
               aria-label="Open in full assistant"
             >
@@ -223,7 +229,7 @@ export const RightAIPanel: React.FC = () => {
                 Ask a question about this repository
               </h3>
               <p className="text-xs text-subtle max-w-xs mx-auto leading-relaxed">
-                Queries are answered using deterministic AST call hierarchies and exact code line citations.
+                Answers use indexed source and graph context. Retrieved code may be sent to the configured model provider.
               </p>
             </div>
 
@@ -279,10 +285,10 @@ export const RightAIPanel: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <CheckCircle2 className="w-4 h-4 text-green-bright shrink-0" />
                             <span className="font-semibold uppercase tracking-wider text-[11px]">
-                              Verified
+                              Indexed citations
                             </span>
                             <span className="text-[10px] text-green-bright/80 hidden sm:inline">
-                              • Grounded in AST call graph
+                              • Retrieved source context
                             </span>
                           </div>
                           {msg.latency_ms && (
@@ -296,10 +302,10 @@ export const RightAIPanel: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <AlertTriangle className="w-4 h-4 text-ember shrink-0" />
                             <span className="font-semibold uppercase tracking-wider text-[11px]">
-                              Could not verify this answer
+                              No indexed citations for this answer
                             </span>
                           </div>
-                          <span className="text-[10px] text-subtle">Unverified</span>
+                          <span className="text-[10px] text-subtle">No citations</span>
                         </div>
                       )}
                     </div>
@@ -406,7 +412,7 @@ export const RightAIPanel: React.FC = () => {
         <div className="pt-2 text-center">
           <button
             type="button"
-            onClick={() => navigate(`/w/${repoId}/assistant`)}
+            onClick={() => navigate(`/w/${encodeURIComponent(repoId)}/assistant`)}
             className="text-[11px] font-mono text-subtle hover:text-text underline cursor-pointer transition-colors"
           >
             Open in full assistant &rarr;

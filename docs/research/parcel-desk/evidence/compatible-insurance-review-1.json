@@ -1,0 +1,48 @@
+{
+  "http_status": 200,
+  "response": {
+    "repo_id": "roshini018/parcel-desk-demo",
+    "number": 2,
+    "base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+    "head_sha": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d",
+    "merge_base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+    "graph": {
+      "status": "verified",
+      "branch": "main",
+      "commit": "e208ba88edd2983b5330a85102859ec294548460",
+      "reference": "merge_base",
+      "partial": false
+    },
+    "coverage": {
+      "changed_files": 2,
+      "inspected_files": 2,
+      "reviewed_files": [
+        "parcel_desk/shipping/rates.py",
+        "tests/test_shipping.py"
+      ],
+      "changed_symbols": 3,
+      "affected_sources": 10,
+      "test_sources": 6,
+      "partial": false
+    },
+    "generated_at": "2026-12-06T06:33:52.315018Z",
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "summary": "Added a keyword-only parameter insured=False to the quote_shipping function along with corresponding unit tests, maintaining backward compatibility for existing callers.",
+    "findings": [],
+    "evidence": [],
+    "paths": [],
+    "checks": {
+      "revision": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d",
+      "checks": {},
+      "combined_status": "pending",
+      "statuses_count": 0,
+      "limited": false
+    },
+    "limitations": [
+      "Static paths show baseline dependencies. Head excerpts do not prove runtime binding.",
+      "CI metadata is contextual. DevGraph does not run PR code or verify individual test failures."
+    ],
+    "rejected_findings": 0
+  }
+}

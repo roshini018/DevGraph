@@ -1,0 +1,38 @@
+diff --git a/parcel_desk/shipping/rates.py b/parcel_desk/shipping/rates.py
+--- a/parcel_desk/shipping/rates.py
++++ b/parcel_desk/shipping/rates.py
+@@ -3,10 +3,12 @@
+ ZONE_FEES = {"local": 350, "regional": 550, "national": 850}
+ 
+ 
+-def quote_shipping(weight_grams: int, zone: str) -> int:
+-    """Return the base zone fee and surcharge for parcels over one kilogram."""
++def quote_shipping(weight_grams: int, zone: str, *, insured: bool = False) -> int:
++    """Return a quote with optional, opt-in parcel insurance."""
+     if weight_grams <= 0:
+         raise ValueError("Parcel weight must be positive")
+     if zone not in ZONE_FEES:
+         raise ValueError(f"Unknown shipping zone: {zone}")
+-    return ZONE_FEES[zone] + (200 if weight_grams > 1000 else 0)
++    oversize_fee = 200 if weight_grams > 1000 else 0
++    insurance_fee = 175 if insured else 0
++    return ZONE_FEES[zone] + oversize_fee + insurance_fee
+diff --git a/tests/test_shipping.py b/tests/test_shipping.py
+--- a/tests/test_shipping.py
++++ b/tests/test_shipping.py
+@@ -3,6 +3,7 @@
+ from parcel_desk.checkout.orders import order_total
+ from parcel_desk.reporting import shipment_total
+ from parcel_desk.shipping.carriers import DomesticCarrier, TrackedCarrier
++from parcel_desk.shipping.rates import quote_shipping
+ 
+ 
+ class ShippingTests(unittest.TestCase):
+@@ -22,3 +23,7 @@
+     def test_unsupported_zone_is_rejected(self):
+         with self.assertRaises(ValueError):
+             order_total(1000, 250, "international")
++
++    def test_insurance_is_opt_in(self):
++        self.assertEqual(quote_shipping(750, "regional"), 550)
++        self.assertEqual(quote_shipping(750, "regional", insured=True), 725)

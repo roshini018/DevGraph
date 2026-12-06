@@ -15,6 +15,10 @@ htmlcov/
 **/.env
 **/.env.*
 !**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Node
 **/node_modules/
@@ -39,3 +43,9 @@ lerna-debug.log*
 
 # Local files
 *.local
+/Backend/app/data/bm25_*.json
+/Backend/app/data/repos.json
+/docs/presentation/production-polish/screenshots/01-repository-overview.original.local.png
+/Backend/**/*.db
+/Backend/**/*.sqlite
+/Backend/**/*.sqlite3

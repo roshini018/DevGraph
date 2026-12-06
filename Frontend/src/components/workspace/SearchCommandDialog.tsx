@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Command } from 'cmdk';
 import { Search, FileCode, GitFork, ArrowRight } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useAppStore } from '../../store/useAppStore';
 import { search } from '../../api/client';
 import type { SearchMatch } from '../../types/api';
@@ -16,47 +16,37 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
   onClose,
 }) => {
   const [query, setQuery] = useState('');
-  const [matches, setMatches] = useState<SearchMatch[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{ key: string; matches: SearchMatch[]; error?: string } | null>(null);
   const navigate = useNavigate();
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
   const { selectedRepo, openFile } = useAppStore();
+  const repoId = routeRepoId || selectedRepo?.full_name || 'my-store';
+  const term = query.trim();
+  const key = JSON.stringify([repoId, term]);
+  const current = result?.key === key ? result : null;
+  const matches = current?.matches ?? [];
+  const loading = Boolean(term && !current);
 
   useEffect(() => {
-    if (!isOpen) {
-      setQuery('');
-      setMatches([]);
-      return;
-    }
+    if (!isOpen || !term) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void search(term, repoId).then(
+        response => { if (active) setResult({ key, matches: response.matches }); },
+        error => {
+          if (active) setResult({
+            key, matches: [], error: error instanceof Error ? error.message : 'Could not search this repository.',
+          });
+        },
+      );
+    }, 160);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [key, term, isOpen, repoId]);
 
-    let isMounted = true;
-    if (query.trim()) {
-      setLoading(true);
-      search(query.trim())
-        .then(res => {
-          if (isMounted) setMatches(res.matches);
-        })
-        .finally(() => {
-          if (isMounted) setLoading(false);
-        });
-    } else {
-      setMatches([]);
-      setLoading(false);
-    }
-
-    return () => {
-      isMounted = false;
-    };
-  }, [query, isOpen]);
-
-  // Global shortcut listener: ⌘K
   useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        if (isOpen) {
-          onClose();
-        }
-      }
+    if (!isOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose();
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -64,12 +54,10 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
 
   if (!isOpen) return null;
 
-  const repoId = selectedRepo?.repo_name || 'my-store';
-
   const handleSelect = (match: SearchMatch) => {
     if (match.type === 'file' || match.type === 'code' || match.type === 'symbol') {
       openFile(match.file_path, match.line, match.line ? match.line + 2 : undefined);
-      navigate(`/w/${repoId}`);
+      navigate(`/w/${encodeURIComponent(repoId)}`);
     }
     onClose();
   };
@@ -110,7 +98,8 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
           </div>
 
           <Command.List className="overflow-y-auto max-h-80 p-2 space-y-1">
-            {query.trim() && !loading && matches.length === 0 && (
+            {current?.error && <p role="alert" className="px-4 py-4 text-danger text-xs">{current.error}</p>}
+            {term && !loading && !current?.error && matches.length === 0 && (
               <Command.Empty className="px-4 py-8 text-center text-subtle text-xs">
                 No matching symbols or files found for &ldquo;{query}&rdquo;
               </Command.Empty>
@@ -123,7 +112,7 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
                 </div>
                 <div
                   onClick={() => {
-                    navigate(`/w/${repoId}/graph`);
+                    navigate(`/w/${encodeURIComponent(repoId)}/graph`);
                     onClose();
                   }}
                   className="flex items-center justify-between p-2 rounded hover:bg-raised text-text cursor-pointer transition-colors"
@@ -136,7 +125,7 @@ export const SearchCommandDialog: React.FC<SearchCommandDialogProps> = ({
                 </div>
                 <div
                   onClick={() => {
-                    navigate(`/w/${repoId}/impact`);
+                    navigate(`/w/${encodeURIComponent(repoId)}/impact`);
                     onClose();
                   }}
                   className="flex items-center justify-between p-2 rounded hover:bg-raised text-text cursor-pointer transition-colors"

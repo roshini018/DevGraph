@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Folder,
   FolderOpen,
@@ -59,7 +59,8 @@ export const LeftExplorerPanel: React.FC = () => {
     selectedRepo,
   } = useAppStore();
 
-  const [tree, setTree] = useState<TreeNode | null>(null);
+  const [treeRetry, setTreeRetry] = useState(0);
+  const [treeResult, setTreeResult] = useState<{ request: string; tree?: TreeNode; error?: string } | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     new Set(['src', 'src/api', 'src/services', 'src/models', 'src/utils', 'tests'])
@@ -68,28 +69,61 @@ export const LeftExplorerPanel: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
-  const repoId = selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
+  const { repoId: routeRepoId } = useParams<{ repoId: string }>();
+  const repoId = routeRepoId
+    ? decodeURIComponent(routeRepoId)
+    : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
   const isMockDemo = repoId === 'my-store' || repoId === 'repo-1' || repoId === 'default';
+  const treeRequest = JSON.stringify([repoId, treeRetry]);
+  const currentTree = treeResult?.request === treeRequest ? treeResult : null;
+  const tree = currentTree?.tree;
 
   useEffect(() => {
     let isMounted = true;
     getFileTree(repoId).then(t => {
       if (isMounted) {
-        setTree(t);
+        setTreeResult({ request: treeRequest, tree: t });
         if (t?.children && t.children.length > 0) {
           const topLevelDirs = t.children.filter(c => c.type === 'directory').map(c => c.path);
           if (topLevelDirs.length > 0) {
             setExpandedPaths(prev => new Set([...prev, ...topLevelDirs]));
           }
+          const findFirstFile = (node: TreeNode): string | null => {
+            if (node.type === 'file') return node.path;
+            if (node.children) {
+              for (const child of node.children) {
+                const res = findFirstFile(child);
+                if (res) return res;
+              }
+            }
+            return null;
+          };
+          const first = findFirstFile(t);
+          if (first) {
+            // Auto-open first file for realistic repo experience if no file is selected
+            // or if currently selected activeFile doesn't belong to this repo
+            const activeBelongs = (node: TreeNode, path: string): boolean => {
+              if (node.path === path) return true;
+              if (node.children) return node.children.some(c => activeBelongs(c, path));
+              return false;
+            };
+            const { activeFile } = useAppStore.getState();
+            if (!activeFile || !activeBelongs(t, activeFile)) {
+              openTab(first);
+            }
+          }
         }
       }
-    }).catch(err => {
-      console.error('Failed to load file tree:', err);
+    }).catch((err: unknown) => {
+      if (isMounted) {
+        const message = err instanceof Error ? err.message : 'Could not load the repository files.';
+        setTreeResult({ request: treeRequest, error: message });
+      }
     });
     return () => {
       isMounted = false;
     };
-  }, [repoId]);
+  }, [openTab, repoId, treeRequest]);
 
   // Close context menu on click outside or escape
   useEffect(() => {
@@ -141,12 +175,12 @@ export const LeftExplorerPanel: React.FC = () => {
   const handleCompareConnections = () => {
     if (multiSelection.length === 2) {
       navigate(
-        `/w/${repoId}/connections?source=${encodeURIComponent(
+        `/w/${encodeURIComponent(repoId)}/connections?source=${encodeURIComponent(
           multiSelection[0]
         )}&target=${encodeURIComponent(multiSelection[1])}`
       );
     } else {
-      navigate(`/w/${repoId}/connections`);
+      navigate(`/w/${encodeURIComponent(repoId)}/connections`);
     }
   };
 
@@ -323,6 +357,13 @@ export const LeftExplorerPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto py-1.5 space-y-0.5 font-sans">
         {tree ? (
           renderNode(tree)
+        ) : currentTree?.error ? (
+          <div className="space-y-2 p-4 text-xs">
+            <p role="alert" className="break-words text-muted">{currentTree.error}</p>
+            <Button size="sm" variant="secondary" onClick={() => setTreeRetry(attempt => attempt + 1)}>
+              Retry file tree
+            </Button>
+          </div>
         ) : (
           <div className="p-4 text-subtle text-xs animate-pulse">Loading tree...</div>
         )}
@@ -383,7 +424,7 @@ export const LeftExplorerPanel: React.FC = () => {
               type="button"
               onClick={() => {
                 setMultiSelection([contextMenu.file.path]);
-                navigate(`/w/${repoId}/connections?source=${encodeURIComponent(contextMenu.file.path)}`);
+                navigate(`/w/${encodeURIComponent(repoId)}/connections?source=${encodeURIComponent(contextMenu.file.path)}`);
                 setContextMenu(null);
               }}
               className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left rounded hover:bg-raised text-text transition-colors"
@@ -397,7 +438,7 @@ export const LeftExplorerPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                navigate(`/w/${repoId}/graph`);
+                navigate(`/w/${encodeURIComponent(repoId)}/graph`);
                 setContextMenu(null);
               }}
               className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left rounded hover:bg-raised text-text transition-colors"
@@ -408,7 +449,7 @@ export const LeftExplorerPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                navigate(`/w/${repoId}/impact`);
+                navigate(`/w/${encodeURIComponent(repoId)}/impact`);
                 setContextMenu(null);
               }}
               className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left rounded hover:bg-raised text-text transition-colors"

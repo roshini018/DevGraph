@@ -1,0 +1,51 @@
+{
+  "summary": "Modified quote_shipping to require an insured parameter, breaking callers such as order_total, DomesticCarrier.label_price, and shipment_total that call it without the new argument.",
+  "findings": [
+    {
+      "title": "Missing required argument 'insured' in quote_shipping call from order_total",
+      "severity": "critical",
+      "category": "breaking_api",
+      "explanation": "The function quote_shipping in parcel_desk/shipping/rates.py was modified to take a new required parameter 'insured: bool', but the call site in order_total calls quote_shipping with only two arguments (weight_grams, zone).",
+      "consequence": "Calling order_total will raise a TypeError at runtime due to the missing required argument.",
+      "resolution": "Update order_total to accept an 'insured' parameter and pass it to quote_shipping, or provide a default value for 'insured' in quote_shipping.",
+      "path_ids": [
+        "P001"
+      ],
+      "citations": [
+        {
+          "evidence_id": "E002",
+          "start_line": 6,
+          "end_line": 6
+        },
+        {
+          "evidence_id": "E005",
+          "start_line": 10,
+          "end_line": 10
+        }
+      ]
+    },
+    {
+      "title": "Missing required argument 'insured' in quote_shipping call from DomesticCarrier.label_price",
+      "severity": "critical",
+      "category": "breaking_api",
+      "explanation": "The function quote_shipping requires a third argument 'insured', but DomesticCarrier.label_price invokes it with only two arguments.",
+      "consequence": "Executing DomesticCarrier.label_price will raise a TypeError at runtime.",
+      "resolution": "Update DomesticCarrier.label_price to support and forward the 'insured' argument to quote_shipping.",
+      "path_ids": [
+        "P002"
+      ],
+      "citations": [
+        {
+          "evidence_id": "E002",
+          "start_line": 6,
+          "end_line": 6
+        },
+        {
+          "evidence_id": "E007",
+          "start_line": 9,
+          "end_line": 9
+        }
+      ]
+    }
+  ]
+}

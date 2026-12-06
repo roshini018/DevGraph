@@ -1,8 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Search, X, FileCode, Box, Layers, Check } from 'lucide-react';
-import { MOCK_FILES, MOCK_SYMBOLS } from '../../../mocks/repo';
 
-interface TargetOption {
+export interface TargetOption {
   id: string;
   label: string;
   sublabel: string;
@@ -12,50 +11,20 @@ interface TargetOption {
 interface ImpactTargetComboboxProps {
   selectedTargets: string[];
   onChange: (targets: string[]) => void;
+  options?: TargetOption[];
 }
 
 export const ImpactTargetCombobox: React.FC<ImpactTargetComboboxProps> = ({
   selectedTargets,
   onChange,
+  options = [],
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Compile all available options
-  const allOptions = useMemo<TargetOption[]>(() => {
-    const fileOptions: TargetOption[] = MOCK_FILES.map(f => {
-      const parts = f.path.split('/');
-      const fileName = parts[parts.length - 1];
-      return {
-        id: f.path,
-        label: fileName,
-        sublabel: f.path,
-        group: 'Files',
-      };
-    });
-
-    const functionOptions: TargetOption[] = MOCK_SYMBOLS.filter(
-      s => s.kind === 'function' || s.kind === 'method'
-    ).map(s => ({
-      id: s.id,
-      label: s.label,
-      sublabel: `${s.file}:${s.start_line}`,
-      group: 'Functions',
-    }));
-
-    const classOptions: TargetOption[] = MOCK_SYMBOLS.filter(
-      s => s.kind === 'class'
-    ).map(s => ({
-      id: s.id,
-      label: s.label,
-      sublabel: `${s.file}:${s.start_line}`,
-      group: 'Classes',
-    }));
-
-    return [...fileOptions, ...functionOptions, ...classOptions];
-  }, []);
+  const allOptions = useMemo<TargetOption[]>(() => options, [options]);
 
   // Filter options based on query
   const filteredOptions = useMemo(() => {

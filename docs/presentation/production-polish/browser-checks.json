@@ -1,0 +1,63 @@
+{
+  "notes": [
+    {
+      "name": "Public landing and connection",
+      "status": "passed"
+    },
+    {
+      "name": "GitHub OAuth initiation",
+      "status": "passed",
+      "data": {
+        "destination": "https://github.com/login/oauth/authorize",
+        "flowCompleted": false
+      }
+    },
+    {
+      "name": "Repository overview, ready index and auth session",
+      "status": "failed",
+      "error": "locator.waitFor: Timeout 16000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('button', { name: 'Open', exact: true }) to be visible\u001b[22m\n"
+    },
+    {
+      "name": "Architecture labels and fit",
+      "status": "passed"
+    },
+    {
+      "name": "Dependency graph search and selection",
+      "status": "passed"
+    },
+    {
+      "name": "Live repository assistant and citation navigation",
+      "status": "passed",
+      "data": {
+        "citations": 5,
+        "verified": true
+      }
+    },
+    {
+      "name": "Real PR diff, symbols, impact, Gemini review and navigation",
+      "status": "passed",
+      "data": {
+        "model": "gemini-3.5-flash-lite",
+        "findings": 1,
+        "rejected": 0
+      }
+    },
+    {
+      "name": "Mobile workspace fit and explorer drawer",
+      "status": "passed"
+    },
+    {
+      "name": "Browser failure recovery with injected transport errors",
+      "status": "passed"
+    },
+    {
+      "name": "Missing authenticated session for AI Review",
+      "status": "passed"
+    },
+    {
+      "name": "Sign-out invalidates the local server session",
+      "status": "passed"
+    }
+  ],
+  "pageErrors": []
+}

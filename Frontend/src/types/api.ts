@@ -71,7 +71,15 @@ export interface FileContent {
   summary?: string;
 }
 
-export type SymbolKind = 'function' | 'class' | 'method' | 'variable' | 'file';
+export type SymbolKind =
+  | 'function'
+  | 'class'
+  | 'method'
+  | 'interface'
+  | 'import'
+  | 'module'
+  | 'variable'
+  | 'file';
 
 export interface GraphNode {
   id: string;
@@ -80,7 +88,10 @@ export interface GraphNode {
   file: string;
   start_line?: number;
   end_line?: number;
+  signature?: string;
+  docstring?: string;
   description?: string;
+  language?: string;
   metrics?: {
     in_degree?: number;
     out_degree?: number;
@@ -89,7 +100,13 @@ export interface GraphNode {
   };
 }
 
-export type EdgeKind = 'calls' | 'imports' | 'inherits';
+export type EdgeKind =
+  | 'calls'
+  | 'imports'
+  | 'inherits'
+  | 'defines'
+  | 'contains'
+  | 'has_chunk';
 
 export interface GraphEdge {
   id: string;

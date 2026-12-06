@@ -63,6 +63,8 @@ export const ReposPage: React.FC = () => {
     setActiveFile(null);
   };
 
+  const [signOutError, setSignOutError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
   const [connectedRepos, setConnectedRepos] = useState<ConnectedRepo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -98,13 +100,14 @@ export const ReposPage: React.FC = () => {
 
     setIsAnalyzingPublic(true);
     try {
+      // Step 1: Register the repo on the backend
       const connected = await analyzePublicRepo(publicRepoUrl);
       setConnectedRepos(prev => [connected, ...prev]);
       clearWorkspaceState();
       setSelectedRepo(connected);
-      // Navigate using the full_name slug (owner/repo) so the backend
-      // _resolve_public_repo can resolve it via owner/repo path split.
-      navigate(`/w/${encodeURIComponent(connected.full_name)}`);
+
+      // Navigate using the full_name slug (owner/repo)
+      navigate(`/w/${encodeURIComponent(connected.full_name)}/graph`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to analyze repository.';
       setPublicUrlError(msg);
@@ -123,7 +126,7 @@ export const ReposPage: React.FC = () => {
       const errorMsg =
         err && typeof err === 'object' && 'error' in err
           ? (err as { error: { message: string } }).error.message
-          : 'Failed to fetch repositories from GitHub';
+          : err instanceof Error ? err.message : 'Failed to fetch repositories from GitHub';
       setError(errorMsg);
     } finally {
       setLoading(false);
@@ -141,7 +144,7 @@ export const ReposPage: React.FC = () => {
           const errorMsg =
             err && typeof err === 'object' && 'error' in err
               ? (err as { error: { message: string } }).error.message
-              : 'Failed to fetch repositories from GitHub';
+              : err instanceof Error ? err.message : 'Failed to fetch repositories from GitHub';
           setError(errorMsg);
         }
       })
@@ -154,80 +157,11 @@ export const ReposPage: React.FC = () => {
     };
   }, []);
 
-  // Consolidate into Vercel-style unified repository list
+  // Consolidate into unified repository list — real repos only, no mock data
   const allRepoItems = useMemo<ExtendedRepoItem[]>(() => {
     const items: ExtendedRepoItem[] = [];
 
-    // 1. Indexed connected repo: acme/my-store (Ready)
-    items.push({
-      id: 'repo-my-store',
-      full_name: 'acme/my-store',
-      repo_name: 'my-store',
-      owner: 'acme',
-      description: 'E-commerce microservice backend with checkout, payment processing, and inventory AST hierarchy.',
-      language: 'Python',
-      is_private: false,
-      updated_at: '2 hours ago',
-      status: 'ready',
-      file_count: 16,
-      symbol_count: 54,
-    });
-
-    // 2. acme/data-pipeline (Indexing state)
-    items.push({
-      id: 'repo-data-pipeline',
-      full_name: 'acme/data-pipeline',
-      repo_name: 'data-pipeline',
-      owner: 'acme',
-      description: 'Streaming ETL data pipeline and AST schema ingestion workflows.',
-      language: 'Python',
-      is_private: true,
-      updated_at: 'Yesterday',
-      status: 'indexing',
-      file_count: 24,
-      symbol_count: 72,
-    });
-
-    // 3. acme/payments-worker (Not indexed state)
-    items.push({
-      id: 'repo-payments-worker',
-      full_name: 'acme/payments-worker',
-      repo_name: 'payments-worker',
-      owner: 'acme',
-      description: 'Stripe webhook listener and background payment reconciliation worker.',
-      language: 'Python',
-      is_private: true,
-      updated_at: '3 days ago',
-      status: 'not_indexed',
-    });
-
-    // 4. acme/analytics-service (Failed state)
-    items.push({
-      id: 'repo-analytics-service',
-      full_name: 'acme/analytics-service',
-      repo_name: 'analytics-service',
-      owner: 'acme',
-      description: 'Customer event tracking and conversion analytics service.',
-      language: 'Python',
-      is_private: false,
-      updated_at: '5 days ago',
-      status: 'failed',
-    });
-
-    // 5. acme/store-frontend (TypeScript - Not indexed)
-    items.push({
-      id: 'repo-store-frontend',
-      full_name: 'acme/store-frontend',
-      repo_name: 'store-frontend',
-      owner: 'acme',
-      description: 'React + Vite storefront application.',
-      language: 'TypeScript',
-      is_private: false,
-      updated_at: '1 week ago',
-      status: 'not_indexed',
-    });
-
-    // Any newly ingested or connected repositories
+    // Real repositories fetched from backend / registered via Analyze
     connectedRepos.forEach(cr => {
       if (!items.some(it => it.full_name === cr.full_name || it.id === cr.id)) {
         const parts = cr.full_name ? cr.full_name.split('/') : [];
@@ -241,8 +175,10 @@ export const ReposPage: React.FC = () => {
           description: `Repository (${cr.language}) connected via GitHub.`,
           language: cr.language,
           is_private: Boolean((cr as { private?: boolean; is_private?: boolean }).private ?? (cr as { private?: boolean; is_private?: boolean }).is_private ?? false),
-          updated_at: 'Just now',
-          status: cr.status.state === 'ready' ? 'ready' : cr.status.state === 'failed' ? 'failed' : 'indexing',
+          updated_at: Number.isNaN(Date.parse(cr.updated_at)) ? '' : new Date(cr.updated_at).toLocaleDateString(),
+          status: cr.status.state === 'pending' ? 'not_indexed'
+            : cr.status.state === 'ready' ? 'ready'
+            : cr.status.state === 'failed' ? 'failed' : 'indexing',
           file_count: cr.file_count,
           symbol_count: cr.symbol_count,
         });
@@ -300,7 +236,7 @@ export const ReposPage: React.FC = () => {
     if (!confirmModalRepo) return;
     const repo = confirmModalRepo;
     setConfirmModalRepo(null);
-    navigate(`/repos/${encodeURIComponent(repo.full_name)}/indexing`);
+    navigate(`/repos/${encodeURIComponent(repo.full_name)}/indexing`, { state: { startIndexing: true } });
   };
 
   const getLanguageColor = (lang: string) => {
@@ -342,15 +278,26 @@ export const ReposPage: React.FC = () => {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => {
-              disconnectGithub();
-              navigate('/connect');
+            disabled={signingOut}
+            onClick={async () => {
+              setSigningOut(true);
+              setSignOutError('');
+              try {
+                await disconnectGithub();
+                navigate('/connect');
+              } catch (error) {
+                setSignOutError(error instanceof Error ? error.message : 'Could not sign out. Please retry.');
+              } finally {
+                setSigningOut(false);
+              }
             }}
           >
-            Disconnect
+            {signingOut ? 'Signing out…' : 'Disconnect'}
           </Button>
         </div>
       </div>
+
+      {signOutError && <p role="alert" className="mx-auto max-w-6xl px-4 py-2 text-sm text-danger">{signOutError}</p>}
 
       {/* Option 2: Public Repository URL Ingestion Box */}
       <div className="p-5 rounded-lg border border-line bg-surface space-y-3">
@@ -364,7 +311,7 @@ export const ReposPage: React.FC = () => {
             </h2>
           </div>
           <span className="text-[11px] font-mono text-subtle">
-            Python 3.9+ AST extraction
+            Tree-sitter source analysis
           </span>
         </div>
 
@@ -483,7 +430,7 @@ export const ReposPage: React.FC = () => {
       {isCurrentError && (
         <ErrorState
           title="Could not load repositories"
-          whatHappened={error || 'Simulated API connection failure.'}
+          whatHappened={error || 'Repository information is temporarily unavailable.'}
           nextStep="Verify your GitHub OAuth token and network connection, then retry."
           onRetry={fetchData}
         />
@@ -602,17 +549,16 @@ export const ReposPage: React.FC = () => {
                         <span>{repo.language}</span>
                       </span>
 
-                      <span>•</span>
-                      <span>{repo.updated_at}</span>
+                      {repo.updated_at && <><span>•</span><span>{repo.updated_at}</span></>}
 
-                      {repo.file_count && (
+                      {Boolean(repo.file_count) && (
                         <>
                           <span>•</span>
                           <span>{repo.file_count} files</span>
                         </>
                       )}
 
-                      {repo.symbol_count && (
+                      {Boolean(repo.symbol_count) && (
                         <>
                           <span>•</span>
                           <span>{repo.symbol_count} symbols</span>

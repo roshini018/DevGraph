@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   ArrowRight,
   CheckCircle2,
@@ -35,9 +35,15 @@ const STEPPER_STAGES = [
 export const IndexingPage: React.FC = () => {
   const { repoId = 'my-store' } = useParams<{ repoId: string }>();
   const navigate = useNavigate();
-  const { setSelectedRepo } = useAppStore();
+  const location = useLocation();
+  const startRequested = Boolean(location.state?.startIndexing);
+  const started = useRef<string | null>(null);
+  const { selectedRepo, setSelectedRepo } = useAppStore();
+  const branch = selectedRepo?.full_name === decodeURIComponent(repoId) ? selectedRepo.branch : null;
 
   const [status, setStatus] = useState<IndexStatus | null>(null);
+  const statusState = status?.state;
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
 
   // Elapsed time in seconds
@@ -57,7 +63,7 @@ export const IndexingPage: React.FC = () => {
     return `${mins.toString().padStart(2, '0')}:${remainder.toString().padStart(2, '0')}`;
   };
 
-  const recordRealLogLine = (text: string, isError = false) => {
+  const recordRealLogLine = useCallback((text: string, isError = false) => {
     if (!text || seenMessagesRef.current.has(text)) return;
     seenMessagesRef.current.add(text);
 
@@ -76,12 +82,13 @@ export const IndexingPage: React.FC = () => {
         isError,
       },
     ]);
-  };
+  }, []);
 
-  const fetchStatus = async () => {
+  const fetchStatus = useCallback(async () => {
     try {
       const s = await getIndexStatus(repoId);
       setStatus(s);
+      setStatusError(null);
 
       // Append ONLY real stage text from status
       if (s.stage) {
@@ -95,49 +102,67 @@ export const IndexingPage: React.FC = () => {
       const msg =
         err && typeof err === 'object' && 'error' in err
           ? (err as { error: { message: string } }).error.message
-          : 'Failed to query index status';
+          : err instanceof Error ? err.message : 'Failed to query index status';
+      setStatusError(msg);
       recordRealLogLine(`API Error: ${msg}`, true);
     }
-  };
+  }, [repoId, recordRealLogLine]);
 
   // Poll getIndexStatus every 2 seconds
   useEffect(() => {
-    fetchStatus();
+    if (isRetrying || (startRequested && started.current !== repoId) || status?.state === 'failed' || status?.state === 'ready') return;
+    const initial = window.setTimeout(() => void fetchStatus(), 0);
 
     const pollInterval = setInterval(() => {
       fetchStatus();
     }, 2000);
 
-    return () => clearInterval(pollInterval);
-  }, [repoId]);
+    return () => { window.clearTimeout(initial); clearInterval(pollInterval); };
+  }, [fetchStatus, isRetrying, repoId, startRequested, status?.state]);
 
   // Elapsed timer increment every 1 second
   useEffect(() => {
-    const isFinished = status?.state === 'ready' || status?.state === 'failed' || status?.state === 'pending';
-    if (isFinished) return;
+    const isFinished = statusState === 'ready' || statusState === 'failed' || statusState === 'pending';
+    if (isFinished || !statusState) return;
 
     const timer = setInterval(() => {
       setElapsedSeconds(prev => prev + 1);
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [status?.state]);
+  }, [statusState]);
 
   // Auto-scroll log
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logs]);
 
-  const handleRetry = async () => {
+  const handleRetry = useCallback(async () => {
     setIsRetrying(true);
+    setElapsedSeconds(0);
+    setStatusError(null);
+    setStatus({ state: 'queued', stage: 'Submitting index request', progress: 0, files_total: 0, files_done: 0, error: null, updated_at: new Date().toISOString() });
     try {
       const s = await retryIndex(repoId);
       setStatus(s);
       if (s.stage) recordRealLogLine(s.stage);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not index the repository.';
+      setStatus({ state: 'failed', stage: 'Indexing failed', progress: 0, files_total: 0, files_done: 0, error: message, updated_at: new Date().toISOString() });
+      recordRealLogLine(message, true);
     } finally {
       setIsRetrying(false);
     }
-  };
+  }, [repoId, recordRealLogLine]);
+
+  useEffect(() => {
+    if (!startRequested || started.current === repoId) return;
+    const timer = window.setTimeout(() => {
+      started.current = repoId;
+      void handleRetry();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [repoId, startRequested, handleRetry]);
 
   const handleOpenWorkspace = () => {
     const decodedRepoId = decodeURIComponent(repoId);
@@ -199,6 +224,7 @@ export const IndexingPage: React.FC = () => {
   const activeStepIdx = getActiveStepIndex();
   const isComplete = status?.state === 'ready';
   const isFailed = status?.state === 'failed';
+  const needsIndex = status?.state === 'pending';
 
   // Status pill config
   const getStatusPill = () => {
@@ -250,25 +276,30 @@ export const IndexingPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs text-subtle uppercase">Indexing</span>
             <span className="text-subtle font-mono">/</span>
-            <span className="font-mono text-xs text-muted">acme</span>
-            <span className="text-subtle font-mono">/</span>
-            <span className="font-mono text-xs text-text font-semibold">{repoId}</span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-subtle px-1.5 py-0.5 rounded bg-raised border border-line ml-1">
-              <GitBranch className="w-2.5 h-2.5 text-slate" />
-              <span>main</span>
-            </span>
+            <span className="font-mono text-xs text-text font-semibold">{decodeURIComponent(repoId)}</span>
+            {branch && <span className="inline-flex items-center gap-1 rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[11px] text-subtle">
+              <GitBranch className="h-2.5 w-2.5 text-slate" />
+              <span>{branch}</span>
+            </span>}
           </div>
 
           {/* Top Status Pill and Elapsed Time */}
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 font-mono text-xs text-subtle">
+            {elapsedSeconds > 0 && <div className="flex items-center gap-1.5 font-mono text-xs text-subtle">
               <Clock className="w-3.5 h-3.5" />
               <span>Elapsed:</span>
               <span className="text-text font-semibold">{formatTime(elapsedSeconds)}</span>
-            </div>
+            </div>}
             {getStatusPill()}
           </div>
         </div>
+
+        {statusError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded border border-danger/30 p-3 text-sm">
+            <p className="text-danger">{statusError}</p>
+            <Button size="sm" variant="secondary" onClick={() => void fetchStatus()}>Retry status</Button>
+          </div>
+        )}
 
         {/* Progress bar and files count ONLY when present */}
         {status && typeof status.progress === 'number' && (
@@ -360,11 +391,7 @@ export const IndexingPage: React.FC = () => {
             })}
           </div>
 
-          {/* Real Status Stage Note */}
-          <div className="pt-4 border-t border-line text-[11px] font-mono text-subtle">
-            <div>Engine: AST Visitor v1.2</div>
-            <div>Mode: In-memory DAG</div>
-          </div>
+
         </div>
 
         {/* Right: Mono Log Panel (8 cols) */}
@@ -375,7 +402,6 @@ export const IndexingPage: React.FC = () => {
               <Terminal className="w-3.5 h-3.5 text-slate" />
               <span className="font-semibold text-text">build.log</span>
             </div>
-            <span>Poll: 2000ms</span>
           </div>
 
           {/* Log Lines Area (lines come ONLY from real IndexStatus stage and error text) */}
@@ -404,7 +430,7 @@ export const IndexingPage: React.FC = () => {
             )}
 
             {/* Blinking cursor if still building */}
-            {!isComplete && !isFailed && (
+            {status && !isComplete && !isFailed && !needsIndex && !statusError && (
               <div className="flex items-center gap-2 text-green-bright pt-1">
                 <span className="w-1.5 h-3 bg-green-bright animate-pulse" />
               </div>
@@ -425,7 +451,7 @@ export const IndexingPage: React.FC = () => {
 
             <div className="flex items-center gap-2">
               {/* Failed state: Retry button (green) */}
-              {isFailed && (
+              {(isFailed || needsIndex) && (
                 <Button
                   variant="green"
                   size="sm"
@@ -433,7 +459,7 @@ export const IndexingPage: React.FC = () => {
                   isLoading={isRetrying}
                   leftIcon={<RefreshCw className="w-3 h-3" />}
                 >
-                  Retry
+                  {needsIndex ? 'Start Indexing' : 'Retry'}
                 </Button>
               )}
 
@@ -449,7 +475,7 @@ export const IndexingPage: React.FC = () => {
                 </Button>
               )}
 
-              {!isComplete && !isFailed && (
+              {status && !isComplete && !isFailed && !needsIndex && !statusError && (
                 <span className="text-xs font-mono text-muted flex items-center gap-1.5">
                   <Loader2 className="w-3 h-3 animate-spin text-green-bright" />
                   <span>Building...</span>

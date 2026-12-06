@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   X,
-  FileCode,
+  FileCode2,
+  Box,
+  Braces,
+  Workflow,
+  Shapes,
+  Package,
   Copy,
   Check,
   Sparkles,
@@ -11,31 +16,72 @@ import {
   ShieldAlert,
   ArrowRightLeft,
   Code2,
+  Crosshair,
 } from 'lucide-react';
+import type { SymbolKind } from '../../../types/api';
 import { useAppStore } from '../../../store/useAppStore';
 import { Button } from '../../../components/ui/Button';
 import { Badge } from '../../../components/ui/Badge';
-import { Skeleton } from '../../../components/ui/Skeleton';
+import { NODE_STYLE_META } from './graphTheme';
+
+export interface SelectedGraphRelationship {
+  nodeId: string;
+  label: string;
+  file: string;
+  line?: number;
+  kind: string;
+  resolved?: boolean;
+}
 
 export interface SelectedGraphItem {
   id: string;
   name: string;
   path: string;
-  type: 'file' | 'function' | 'class';
+  type: SymbolKind | 'edge';
+  startLine?: number;
+  endLine?: number;
+  language?: string;
+  signature?: string;
+  docstring?: string;
   summary?: string;
-  symbols?: Array<{ name: string; kind: string; line: number }>;
-  incoming: Array<{ source: string; file: string; line: number; kind: string; resolved?: boolean }>;
-  outgoing: Array<{ target: string; file: string; line: number; kind: string; resolved?: boolean }>;
+  sourceSnippet?: string;
+  symbols?: Array<{ name: string; kind: string; line?: number }>;
+  incoming: SelectedGraphRelationship[];
+  outgoing: SelectedGraphRelationship[];
 }
 
 export interface GraphDetailsDrawerProps {
   item: SelectedGraphItem | null;
+  isFocused?: boolean;
+  onFocusNode?: (nodeId: string) => void;
+  onExitFocus?: () => void;
   onClose: () => void;
   onSelectNode: (nodeId: string) => void;
 }
 
+function getDrawerIcon(type: SelectedGraphItem['type']) {
+  const cls = 'w-4 h-4 shrink-0';
+  switch (type) {
+    case 'class':
+      return <Box className={`${cls} text-ember`} />;
+    case 'function':
+      return <Braces className={`${cls} text-green-bright`} />;
+    case 'method':
+      return <Workflow className={`${cls} text-sage`} />;
+    case 'interface':
+      return <Shapes className={`${cls} text-slate`} />;
+    case 'import':
+      return <Package className={`${cls} text-muted`} />;
+    default:
+      return <FileCode2 className={`${cls} text-slate`} />;
+  }
+}
+
 export const GraphDetailsDrawer: React.FC<GraphDetailsDrawerProps> = ({
   item,
+  isFocused = false,
+  onFocusNode,
+  onExitFocus,
   onClose,
   onSelectNode,
 }) => {
@@ -49,21 +95,18 @@ export const GraphDetailsDrawer: React.FC<GraphDetailsDrawerProps> = ({
     setRightOpen,
   } = useAppStore();
 
-  const repoId = selectedRepo?.repo_name || 'my-store';
+  const repoId =
+    selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || '';
 
   const [copied, setCopied] = useState(false);
-  const [descLoading, setDescLoading] = useState(true);
-
-  // Brief skeleton loader for AI description
-  useEffect(() => {
-    if (item) {
-      setDescLoading(true);
-      const timer = setTimeout(() => setDescLoading(false), 220);
-      return () => clearTimeout(timer);
-    }
-  }, [item?.id]);
 
   if (!item) return null;
+
+  const isFileOrSymbol = item.type !== 'edge';
+  const kindMeta =
+    item.type !== 'edge'
+      ? NODE_STYLE_META[item.type] || NODE_STYLE_META.file
+      : null;
 
   const handleCopyPath = () => {
     navigator.clipboard.writeText(item.path);
@@ -72,64 +115,92 @@ export const GraphDetailsDrawer: React.FC<GraphDetailsDrawerProps> = ({
   };
 
   const handleOpenCode = () => {
-    openFile(item.path, 1);
-    navigate(`/w/${repoId}`);
+    if (!repoId || !item.path) return;
+    openFile(item.path, item.startLine || 1, item.endLine || item.startLine || 1);
+    navigate(`/w/${encodeURIComponent(repoId)}`);
   };
 
   const handleAskAI = () => {
-    setActiveFile(item.path);
+    if (item.path) setActiveFile(item.path);
     setRightOpen(true);
   };
 
   const handleImpact = () => {
-    const targetSymbol = item.symbols?.[0]?.name || item.name.replace('.py', '');
+    if (!repoId) return;
+    const targetSymbol = item.type === 'file'
+      ? item.symbols?.[0]?.name || item.path || item.name
+      : item.name || item.path;
+    if (!targetSymbol) return;
     setImpactTargets([targetSymbol]);
-    navigate(`/w/${repoId}/impact`);
+    navigate(`/w/${encodeURIComponent(repoId)}/impact?target=${encodeURIComponent(targetSymbol)}`);
   };
 
   const handleCompare = () => {
-    setMultiSelection([item.path]);
-    navigate(`/w/${repoId}/connections?source=${encodeURIComponent(item.path)}`);
+    if (!repoId) return;
+    const ref = item.type === 'file' ? item.path : item.name;
+    setMultiSelection([ref]);
+    navigate(`/w/${encodeURIComponent(repoId)}/connections?source=${encodeURIComponent(ref)}`);
   };
 
+  const lineBadge =
+    typeof item.startLine === 'number'
+      ? item.endLine && item.endLine > item.startLine
+        ? `L${item.startLine}–${item.endLine}`
+        : `L${item.startLine}`
+      : null;
+
   return (
-    <div className="w-80 h-full bg-surface border-l border-line flex flex-col shrink-0 select-none overflow-hidden font-sans shadow-2xl z-20 animate-in slide-in-from-right-4 duration-150">
+    <aside
+      aria-label="Node Details"
+      className="w-[310px] h-full bg-surface border-l border-line flex flex-col shrink-0 select-none overflow-hidden font-sans z-20"
+    >
       {/* Header */}
-      <div className="h-10 px-3.5 border-b border-line flex items-center justify-between shrink-0 bg-surface">
-        <div className="flex items-center gap-2">
-          <FileCode className="w-4 h-4 text-green-bright" />
-          <span className="font-semibold text-text text-xs tracking-tight truncate max-w-[190px]">
+      <div className="h-10 px-3 border-b border-line flex items-center justify-between shrink-0 bg-surface">
+        <div className="flex items-center gap-2 min-w-0">
+          {getDrawerIcon(item.type)}
+          <span
+            className="font-mono font-semibold text-text text-xs truncate max-w-[165px]"
+            title={item.name}
+          >
             {item.name}
           </span>
-          <Badge variant="neutral">
-            {item.type}
+          <Badge variant="neutral" className="text-[10px] py-0 px-1.5">
+            {kindMeta ? kindMeta.label : 'Relation'}
           </Badge>
         </div>
 
         <button
           type="button"
           onClick={onClose}
-          className="text-subtle hover:text-text p-1 rounded transition-colors"
-          aria-label="Close details drawer"
+          className="text-subtle hover:text-text p-1 rounded transition-colors cursor-pointer"
+          aria-label="Close details panel"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {/* Drawer Body */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs font-sans">
-        {/* Path with Copy */}
-        <div className="space-y-1">
-          <div className="text-[10px] font-mono uppercase text-subtle tracking-wider">
-            File Path
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+        {/* Location & Metadata */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-mono uppercase text-subtle tracking-wider">
+            <span>Location</span>
+            <div className="flex items-center gap-1.5">
+              {item.language && <span className="text-muted">{item.language}</span>}
+              {lineBadge && <span className="text-text">{lineBadge}</span>}
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-2 p-2 rounded bg-raised border border-line font-mono text-[11px] text-muted">
-            <span className="truncate">{item.path}</span>
+
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-ide border border-line font-mono text-[11px] text-muted">
+            <span className="truncate" title={item.path}>
+              {item.path}
+            </span>
             <button
               type="button"
               onClick={handleCopyPath}
-              className="text-subtle hover:text-text p-1 rounded shrink-0 transition-colors"
+              className="text-subtle hover:text-text p-0.5 rounded shrink-0 transition-colors cursor-pointer"
               title="Copy path"
+              aria-label="Copy path"
             >
               {copied ? (
                 <Check className="w-3 h-3 text-green-bright" />
@@ -140,43 +211,47 @@ export const GraphDetailsDrawer: React.FC<GraphDetailsDrawerProps> = ({
           </div>
         </div>
 
-        {/* AI-Generated Description */}
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase text-green-bright tracking-wider">
-            <Sparkles className="w-3 h-3" />
-            <span>AI-generated description</span>
-          </div>
-
-          <div className="p-2.5 rounded bg-ide border border-line text-xs text-muted leading-relaxed">
-            {descLoading ? (
-              <div className="space-y-1.5 py-0.5">
-                <Skeleton className="h-3 w-full rounded" />
-                <Skeleton className="h-3 w-4/5 rounded" />
+        {/* Real Signature / Documentation / Summary if present */}
+        {(item.signature || item.docstring || item.summary || item.sourceSnippet) && (
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-mono uppercase text-subtle tracking-wider">
+              Details
+            </div>
+            {item.signature && (
+              <pre className="p-2 rounded bg-ide border border-line font-mono text-[11px] text-text overflow-x-auto whitespace-pre-wrap break-words">
+                {item.signature}
+              </pre>
+            )}
+            {(item.docstring || item.summary) && (
+              <div className="p-2.5 rounded bg-raised/50 border border-line text-xs text-muted leading-relaxed">
+                {item.docstring || item.summary}
               </div>
-            ) : (
-              item.summary ||
-              `${item.name} module participates in AST call graph resolution with verified static symbol declarations.`
+            )}
+            {item.sourceSnippet && item.sourceSnippet !== item.signature && (
+              <pre className="p-2 rounded bg-ide border border-line font-mono text-[11px] text-muted overflow-x-auto max-h-36">
+                {item.sourceSnippet}
+              </pre>
             )}
           </div>
-        </div>
+        )}
 
-        {/* Contained Symbols */}
+        {/* Contained Symbols (for File nodes) */}
         {item.symbols && item.symbols.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[10px] font-mono uppercase text-subtle tracking-wider">
-              <span>Contained Symbols</span>
+              <span>Defined Symbols</span>
               <span>{item.symbols.length}</span>
             </div>
-            <div className="space-y-1 max-h-36 overflow-y-auto font-mono text-xs">
+            <div className="space-y-1 max-h-36 overflow-y-auto font-mono text-[11px]">
               {item.symbols.map((sym, i) => (
                 <div
-                  key={i}
-                  className="p-1.5 rounded bg-raised/70 border border-line flex items-center justify-between text-muted"
+                  key={`${sym.name}-${i}`}
+                  className="px-2 py-1 rounded bg-raised/60 border border-line flex items-center justify-between gap-2 text-muted"
                 >
-                  <span className="truncate text-text font-medium">{sym.name}</span>
-                  <div className="flex items-center gap-1.5 text-[10px] text-subtle">
+                  <span className="truncate text-text">{sym.name}</span>
+                  <div className="flex items-center gap-1.5 text-[10px] text-subtle shrink-0">
                     <span>{sym.kind}</span>
-                    <span>:{sym.line}</span>
+                    {typeof sym.line === 'number' && sym.line > 0 && <span>:{sym.line}</span>}
                   </div>
                 </div>
               ))}
@@ -184,35 +259,41 @@ export const GraphDetailsDrawer: React.FC<GraphDetailsDrawerProps> = ({
           </div>
         )}
 
-        {/* Incoming Relationships (Click selects node; unresolved shown dashed) */}
+        {/* Incoming Relationships */}
         <div className="space-y-1.5">
-          <div className="text-[10px] font-mono uppercase text-subtle tracking-wider flex items-center gap-1">
+          <div className="text-[10px] font-mono uppercase text-subtle tracking-wider flex items-center gap-1.5">
             <ArrowDownRight className="w-3 h-3 text-green-bright" />
             <span>Incoming ({item.incoming.length})</span>
           </div>
 
-          <div className="space-y-1 max-h-36 overflow-y-auto font-mono text-xs">
+          <div className="space-y-1 max-h-40 overflow-y-auto font-mono text-[11px]">
             {item.incoming.length === 0 ? (
-              <div className="text-subtle text-[11px] p-1">No incoming callers</div>
+              <div className="text-subtle text-[11px] px-1 py-0.5">
+                No incoming dependencies
+              </div>
             ) : (
               item.incoming.map((rel, i) => (
-                <div
-                  key={i}
-                  onClick={() => onSelectNode(rel.file)}
-                  className={`p-1.5 rounded bg-raised hover:bg-raised/80 border cursor-pointer flex items-center justify-between transition-colors ${
+                <button
+                  key={`${rel.nodeId}-${rel.kind}-${i}`}
+                  type="button"
+                  onClick={() => onSelectNode(rel.nodeId || rel.file)}
+                  className={`w-full text-left px-2 py-1.5 rounded bg-raised/60 hover:bg-raised border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                     rel.resolved === false
-                      ? 'border-dashed border-subtle text-subtle'
+                      ? 'border-dashed border-ember/50 text-muted'
                       : 'border-line text-muted hover:text-text'
                   }`}
                 >
                   <div className="truncate">
-                    <span className="text-green-bright font-medium">{rel.source}</span>
-                    <span className="text-subtle text-[10px] ml-1">({rel.kind})</span>
+                    <span className="text-text font-medium">{rel.label}</span>
+                    <span className="text-subtle text-[10px] ml-1.5 uppercase">
+                      {rel.kind}
+                    </span>
                   </div>
                   <span className="text-[10px] text-subtle shrink-0">
-                    {rel.file.split('/').pop()}:{rel.line}
+                    {rel.file ? rel.file.split('/').pop() : ''}
+                    {typeof rel.line === 'number' && rel.line > 0 ? `:${rel.line}` : ''}
                   </span>
-                </div>
+                </button>
               ))
             )}
           </div>
@@ -220,82 +301,105 @@ export const GraphDetailsDrawer: React.FC<GraphDetailsDrawerProps> = ({
 
         {/* Outgoing Relationships */}
         <div className="space-y-1.5">
-          <div className="text-[10px] font-mono uppercase text-subtle tracking-wider flex items-center gap-1">
+          <div className="text-[10px] font-mono uppercase text-subtle tracking-wider flex items-center gap-1.5">
             <ArrowUpRight className="w-3 h-3 text-slate" />
             <span>Outgoing ({item.outgoing.length})</span>
           </div>
 
-          <div className="space-y-1 max-h-36 overflow-y-auto font-mono text-xs">
+          <div className="space-y-1 max-h-40 overflow-y-auto font-mono text-[11px]">
             {item.outgoing.length === 0 ? (
-              <div className="text-subtle text-[11px] p-1">No outgoing dependencies</div>
+              <div className="text-subtle text-[11px] px-1 py-0.5">
+                No outgoing dependencies
+              </div>
             ) : (
               item.outgoing.map((rel, i) => (
-                <div
-                  key={i}
-                  onClick={() => onSelectNode(rel.file)}
-                  className={`p-1.5 rounded bg-raised hover:bg-raised/80 border cursor-pointer flex items-center justify-between transition-colors ${
+                <button
+                  key={`${rel.nodeId}-${rel.kind}-${i}`}
+                  type="button"
+                  onClick={() => onSelectNode(rel.nodeId || rel.file)}
+                  className={`w-full text-left px-2 py-1.5 rounded bg-raised/60 hover:bg-raised border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                     rel.resolved === false
-                      ? 'border-dashed border-subtle text-subtle'
+                      ? 'border-dashed border-ember/50 text-muted'
                       : 'border-line text-muted hover:text-text'
                   }`}
                 >
                   <div className="truncate">
-                    <span className="text-text font-medium">{rel.target}</span>
-                    <span className="text-subtle text-[10px] ml-1">({rel.kind})</span>
+                    <span className="text-text font-medium">{rel.label}</span>
+                    <span className="text-subtle text-[10px] ml-1.5 uppercase">
+                      {rel.kind}
+                    </span>
                   </div>
                   <span className="text-[10px] text-subtle shrink-0">
-                    {rel.file.split('/').pop()}:{rel.line}
+                    {rel.file ? rel.file.split('/').pop() : ''}
+                    {typeof rel.line === 'number' && rel.line > 0 ? `:${rel.line}` : ''}
                   </span>
-                </div>
+                </button>
               ))
             )}
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="pt-2 border-t border-line space-y-2">
-          <Button
-            variant="white"
-            size="sm"
-            onClick={handleOpenCode}
-            className="w-full text-xs"
-            leftIcon={<Code2 className="w-3.5 h-3.5" />}
-          >
-            Open code
-          </Button>
+        {/* Actions */}
+        {isFileOrSymbol && (
+          <div className="pt-2.5 border-t border-line space-y-1.5">
+            {onFocusNode && (
+              <Button
+                variant={isFocused ? 'green' : 'secondary'}
+                size="sm"
+                onClick={() => (isFocused ? onExitFocus?.() : onFocusNode(item.id))}
+                className="w-full text-xs"
+                leftIcon={<Crosshair className="w-3.5 h-3.5" />}
+              >
+                {isFocused ? 'Exit focus mode' : 'Focus neighborhood'}
+              </Button>
+            )}
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleAskAI}
-            className="w-full text-xs"
-            leftIcon={<Sparkles className="w-3.5 h-3.5 text-green-bright" />}
-          >
-            Ask AI
-          </Button>
+            {item.path && (
+              <Button
+                variant="white"
+                size="sm"
+                onClick={handleOpenCode}
+                className="w-full text-xs"
+                leftIcon={<Code2 className="w-3.5 h-3.5" />}
+              >
+                Open source
+              </Button>
+            )}
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleImpact}
-            className="w-full text-xs"
-            leftIcon={<ShieldAlert className="w-3.5 h-3.5 text-terracotta" />}
-          >
-            What if I change this?
-          </Button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleImpact}
+                className="text-[11px]"
+                leftIcon={<ShieldAlert className="w-3 h-3 text-terracotta" />}
+              >
+                Impact
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleCompare}
+                className="text-[11px]"
+                leftIcon={<ArrowRightLeft className="w-3 h-3 text-slate" />}
+              >
+                Trace path
+              </Button>
+            </div>
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleCompare}
-            className="w-full text-xs"
-            leftIcon={<ArrowRightLeft className="w-3.5 h-3.5 text-slate" />}
-          >
-            Compare with another file
-          </Button>
-        </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleAskAI}
+              className="w-full text-xs"
+              leftIcon={<Sparkles className="w-3.5 h-3.5 text-green-bright" />}
+            >
+              Ask AI about this {item.type}
+            </Button>
+          </div>
+        )}
       </div>
-    </div>
+    </aside>
   );
 };
 

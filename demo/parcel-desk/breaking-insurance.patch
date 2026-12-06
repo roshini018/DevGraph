@@ -1,0 +1,19 @@
+diff --git a/parcel_desk/shipping/rates.py b/parcel_desk/shipping/rates.py
+--- a/parcel_desk/shipping/rates.py
++++ b/parcel_desk/shipping/rates.py
+@@ -3,10 +3,12 @@
+ ZONE_FEES = {"local": 350, "regional": 550, "national": 850}
+ 
+ 
+-def quote_shipping(weight_grams: int, zone: str) -> int:
+-    """Return the base zone fee and surcharge for parcels over one kilogram."""
++def quote_shipping(weight_grams: int, zone: str, insured: bool) -> int:
++    """Return a quote with an optional insurance charge selected by the caller."""
+     if weight_grams <= 0:
+         raise ValueError("Parcel weight must be positive")
+     if zone not in ZONE_FEES:
+         raise ValueError(f"Unknown shipping zone: {zone}")
+-    return ZONE_FEES[zone] + (200 if weight_grams > 1000 else 0)
++    oversize_fee = 200 if weight_grams > 1000 else 0
++    insurance_fee = 175 if insured else 0
++    return ZONE_FEES[zone] + oversize_fee + insurance_fee

@@ -1,0 +1,15 @@
+{
+  "pr": 1,
+  "provider_attempts": 1,
+  "removed_metadata_fields": [
+    "description",
+    "title"
+  ],
+  "source_count": 13,
+  "path_count": 5,
+  "provider_http_status": 200,
+  "actual_model": "gemini-3.5-flash-lite",
+  "status": "completed",
+  "accepted": 1,
+  "rejected": 0
+}

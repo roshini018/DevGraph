@@ -1,0 +1,254 @@
+{
+  "repo_id": "roshini018/parcel-desk-demo",
+  "number": 1,
+  "base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+  "head_sha": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+  "merge_base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+  "depth": 2,
+  "snapshot": {
+    "status": "verified",
+    "branch": "main",
+    "commit": "e208ba88edd2983b5330a85102859ec294548460",
+    "reference": "merge_base",
+    "partial": false
+  },
+  "summary": {
+    "changed_files": 1,
+    "inspected_files": 1,
+    "analyzed_files": 1,
+    "changed_symbols": 1,
+    "unmapped_symbols": 0,
+    "direct_symbols": 2,
+    "indirect_symbols": 3,
+    "affected_files": 4
+  },
+  "files": [
+    {
+      "path": "parcel_desk/shipping/rates.py",
+      "previous_path": null,
+      "change": "modified",
+      "page": 1,
+      "analysis": "complete",
+      "reason": null,
+      "unsupported": false
+    }
+  ],
+  "seeds": [
+    {
+      "id": "e87d71785ec5543a9330d014a896fffa",
+      "name": "quote_shipping",
+      "kind": "function",
+      "path": "parcel_desk/shipping/rates.py",
+      "page": 1,
+      "change": "modified",
+      "mapping": "verified",
+      "graph_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "symbol": {
+        "status": "modified",
+        "old": {
+          "path": "parcel_desk/shipping/rates.py",
+          "name": "quote_shipping",
+          "kind": "function",
+          "parent": null,
+          "signature": "def quote_shipping(weight_grams: int, zone: str) -> int:",
+          "start_line": 6,
+          "end_line": 12,
+          "commit": "e208ba88edd2983b5330a85102859ec294548460"
+        },
+        "new": {
+          "path": "parcel_desk/shipping/rates.py",
+          "name": "quote_shipping",
+          "kind": "function",
+          "parent": null,
+          "signature": "def quote_shipping(weight_grams: int, zone: str, insured: bool) -> int:",
+          "start_line": 6,
+          "end_line": 14,
+          "commit": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637"
+        },
+        "graph_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping"
+      }
+    }
+  ],
+  "affected": [
+    {
+      "node": {
+        "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+        "name": "order_total",
+        "kind": "function",
+        "path": "parcel_desk/checkout/orders.py"
+      },
+      "distance": 1,
+      "paths": [
+        {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 1,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+                "name": "order_total",
+                "kind": "function",
+                "path": "parcel_desk/checkout/orders.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "node": {
+        "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+        "name": "label_price",
+        "kind": "method",
+        "path": "parcel_desk/shipping/carriers.py"
+      },
+      "distance": 1,
+      "paths": [
+        {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 1,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+                "name": "label_price",
+                "kind": "method",
+                "path": "parcel_desk/shipping/carriers.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 9
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "node": {
+        "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+        "name": "shipment_total",
+        "kind": "function",
+        "path": "parcel_desk/reporting.py"
+      },
+      "distance": 2,
+      "paths": [
+        {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 2,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+                "name": "order_total",
+                "kind": "function",
+                "path": "parcel_desk/checkout/orders.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 10
+            },
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+                "name": "shipment_total",
+                "kind": "function",
+                "path": "parcel_desk/reporting.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+              "relationship": "CALLS",
+              "line": 8
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "node": {
+        "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate",
+        "name": "test_checkout_uses_regional_base_rate",
+        "kind": "method",
+        "path": "tests/test_shipping.py"
+      },
+      "distance": 2,
+      "paths": [
+        {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 2,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+                "name": "order_total",
+                "kind": "function",
+                "path": "parcel_desk/checkout/orders.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 10
+            },
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate",
+                "name": "test_checkout_uses_regional_base_rate",
+                "kind": "method",
+                "path": "tests/test_shipping.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+              "relationship": "CALLS",
+              "line": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "node": {
+        "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected",
+        "name": "test_unsupported_zone_is_rejected",
+        "kind": "method",
+        "path": "tests/test_shipping.py"
+      },
+      "distance": 2,
+      "paths": [
+        {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 2,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+                "name": "order_total",
+                "kind": "function",
+                "path": "parcel_desk/checkout/orders.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 10
+            },
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected",
+                "name": "test_unsupported_zone_is_rejected",
+                "kind": "method",
+                "path": "tests/test_shipping.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+              "relationship": "CALLS",
+              "line": 24
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "affected_files": [
+    "parcel_desk/checkout/orders.py",
+    "parcel_desk/reporting.py",
+    "parcel_desk/shipping/carriers.py",
+    "tests/test_shipping.py"
+  ],
+  "limitations": []
+}

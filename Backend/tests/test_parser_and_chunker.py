@@ -300,6 +300,7 @@ def valid_two():
 # 6. API Route Integration Tests
 # ===========================================================================
 
+@pytest.mark.usefixtures("grant_mock_repository_access")
 class TestParseApiRoutes:
     def test_direct_parse_endpoint_python(self, monkeypatch):
         _set_required_env(monkeypatch)
@@ -338,8 +339,12 @@ class TestParseApiRoutes:
         resp = client.post("/api/parse", json={"path": "test.py"})
         assert resp.status_code == 400
 
-    def test_parse_repo_file_get_endpoint(self, monkeypatch):
+    def test_parse_repo_file_get_endpoint(self, monkeypatch, tmp_path):
         _set_required_env(monkeypatch)
+        import main as _main
+        monkeypatch.setattr(_main, "_DATA_DIR", tmp_path)
+        monkeypatch.setattr(_main, "_REPOS_FILE", tmp_path / "repos.json")
+        _main._PUBLIC_REPOS.clear()
 
         py_content = "def add(a, b):\n    return a + b\n"
         b64_content = base64.b64encode(py_content.encode("utf-8")).decode("utf-8")
@@ -374,7 +379,7 @@ class TestParseApiRoutes:
 
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/parse-file?path=math_utils.py")
+        resp = client.get("/api/repos/pallets/flask/parse-file?path=math_utils.py")
         assert resp.status_code == 200
         data = resp.json()
         assert data["path"] == "math_utils.py"
@@ -384,8 +389,12 @@ class TestParseApiRoutes:
         assert data["symbols"][0]["name"] == "add"
         assert len(data["chunks"]) == 1
 
-    def test_parse_repo_tree_endpoint(self, monkeypatch):
+    def test_parse_repo_tree_endpoint(self, monkeypatch, tmp_path):
         _set_required_env(monkeypatch)
+        import main as _main
+        monkeypatch.setattr(_main, "_DATA_DIR", tmp_path)
+        monkeypatch.setattr(_main, "_REPOS_FILE", tmp_path / "repos.json")
+        _main._PUBLIC_REPOS.clear()
 
         py_content = "class A:\n    pass\n"
         b64_content = base64.b64encode(py_content.encode("utf-8")).decode("utf-8")
@@ -429,12 +438,12 @@ class TestParseApiRoutes:
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
         resp = client.post(
-            "/api/repos/pallets-flask/parse-tree",
+            "/api/repos/pallets/flask/parse-tree",
             json={"extensions": [".py"], "max_files": 10},
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["repo_id"] == "pallets-flask"
+        assert data["repo_id"] == "pallets/flask"
         assert data["summary"]["eligible_files"] == 1
         assert data["summary"]["parsed_files"] == 1
         assert len(data["results"]) == 1
@@ -513,17 +522,14 @@ export const submitFeedback = (feedback: Feedback) =>
             assert [c.chunk_id for c in c1] == [c.chunk_id for c in c2], f"Stable IDs failed for {path}"
 
     def test_repo_id_normalization(self):
-        """Verify normalize_repo_id handles slash, hyphen, and double-underscore separators generically."""
+        """Verify normalize_repo_id enforces canonical lowercase 'owner/repo' and rejects ambiguous inputs."""
         from app.graph import normalize_repo_id
 
-        # owner/repo (canonical slash form)
-        assert normalize_repo_id("owner/MyRepo") == ("owner/myrepo", "owner-myrepo")
-        # owner-repo (hyphen-separated)
-        assert normalize_repo_id("owner-MyRepo") == ("owner/myrepo", "owner-myrepo")
-        # owner__repo (double-underscore)
-        assert normalize_repo_id("owner__MyRepo") == ("owner/myrepo", "owner-myrepo")
-        # owner/repo with sub-path hyphen preserved
-        assert normalize_repo_id("org/focus-room") == ("org/focus-room", "org-focus-room")
-        assert normalize_repo_id("org-focus-room") == ("org/focus-room", "org-focus-room")
-        # Lowercasing is applied
-        assert normalize_repo_id("Owner/REPO") == ("owner/repo", "owner-repo")
+        assert normalize_repo_id("owner/MyRepo") == "owner/myrepo"
+        assert normalize_repo_id("org/focus-room") == "org/focus-room"
+        assert normalize_repo_id("Owner/REPO") == "owner/repo"
+        assert normalize_repo_id("owner/repo") == "owner/repo"
+
+        for bad in ("owner-MyRepo", "owner__MyRepo", "org-focus-room", "bare-repo", ""):
+            with pytest.raises(ValueError):
+                normalize_repo_id(bad)
