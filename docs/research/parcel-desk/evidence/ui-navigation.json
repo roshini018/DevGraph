@@ -1,0 +1,19 @@
+{
+  "pathOpened": true,
+  "diffNavigationOpened": true,
+  "diffLineHighlightVerified": false,
+  "links": [
+    {
+      "url": "https://github.com/roshini018/parcel-desk-demo/blob/70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637/parcel_desk/shipping/rates.py#L6-L6",
+      "http_status": 429
+    },
+    {
+      "url": "https://github.com/roshini018/parcel-desk-demo/blob/70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637/parcel_desk/checkout/orders.py#L10-L10",
+      "http_status": 200
+    },
+    {
+      "url": "https://github.com/roshini018/parcel-desk-demo/blob/70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637/parcel_desk/shipping/carriers.py#L9-L9",
+      "http_status": 429
+    }
+  ]
+}

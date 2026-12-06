@@ -1,0 +1,4 @@
+{
+  "summary": "Modified quote_shipping function to add an opt-in parcel insurance keyword-only parameter and updated corresponding unit tests.",
+  "findings": []
+}

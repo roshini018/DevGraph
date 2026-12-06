@@ -1,0 +1,218 @@
+{
+  "http_status": 200,
+  "response": {
+    "repo_id": "roshini018/parcel-desk-demo",
+    "number": 1,
+    "base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+    "head_sha": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+    "merge_base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+    "graph": {
+      "status": "verified",
+      "branch": "main",
+      "commit": "e208ba88edd2983b5330a85102859ec294548460",
+      "reference": "merge_base",
+      "partial": false
+    },
+    "coverage": {
+      "changed_files": 1,
+      "inspected_files": 1,
+      "reviewed_files": [
+        "parcel_desk/shipping/rates.py"
+      ],
+      "changed_symbols": 1,
+      "affected_sources": 10,
+      "test_sources": 4,
+      "partial": false
+    },
+    "generated_at": "2026-12-06T06:33:07.418032Z",
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "summary": "Added a required insured argument to the quote_shipping function without updating its existing callers, resulting in TypeError exceptions.",
+    "findings": [
+      {
+        "title": "Missing required argument in quote_shipping calls",
+        "severity": "high",
+        "category": "breaking_api",
+        "explanation": "The function quote_shipping was modified to require an additional boolean parameter named insured, but callers such as order_total in parcel_desk/checkout/orders.py and label_price in parcel_desk/shipping/carriers.py still invoke it with only two arguments.",
+        "consequence": "Calls to quote_shipping from dependent modules will raise a TypeError at runtime when executed.",
+        "resolution": "Either provide a default value for the insured parameter in quote_shipping or update all callers to pass the required argument.",
+        "path_ids": [
+          "P001",
+          "P002"
+        ],
+        "citations": [
+          {
+            "evidence_id": "E002",
+            "start_line": 6,
+            "end_line": 6,
+            "quote": "def quote_shipping(weight_grams: int, zone: str, insured: bool) -> int:"
+          },
+          {
+            "evidence_id": "E005",
+            "start_line": 10,
+            "end_line": 10,
+            "quote": "    delivery_cents = quote_shipping(weight_grams, zone)"
+          },
+          {
+            "evidence_id": "E007",
+            "start_line": 9,
+            "end_line": 9,
+            "quote": "        return quote_shipping(weight_grams, zone)"
+          }
+        ],
+        "id": "a69d399778d657a3bc548b81642e9638",
+        "file_path": "parcel_desk/shipping/rates.py",
+        "start_line": 6,
+        "end_line": 6,
+        "revision": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+        "diff_side": "head",
+        "affected_symbol": "quote_shipping",
+        "evidence_ids": [
+          "E002",
+          "E005",
+          "E007"
+        ],
+        "verification": "location_validated",
+        "assessment": "potential_issue",
+        "diff_path": "parcel_desk/shipping/rates.py",
+        "diff_page": 1,
+        "diff_line": 6
+      }
+    ],
+    "evidence": [
+      {
+        "id": "E002",
+        "path": "parcel_desk/shipping/rates.py",
+        "revision": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+        "side": "head",
+        "kind": "diff",
+        "start_line": 4,
+        "end_line": 12,
+        "snippet": "\n\ndef quote_shipping(weight_grams: int, zone: str, insured: bool) -> int:\n    \"\"\"Return a quote with an optional insurance charge selected by the caller.\"\"\"\n    if weight_grams <= 0:\n        raise ValueError(\"Parcel weight must be positive\")\n    if zone not in ZONE_FEES:\n        raise ValueError(f\"Unknown shipping zone: {zone}\")\n    oversize_fee = 200 if weight_grams > 1000 else 0",
+        "changed_lines": [
+          6,
+          7,
+          12
+        ],
+        "symbol": "quote_shipping",
+        "reference_line": null,
+        "diff_path": "parcel_desk/shipping/rates.py",
+        "page": 1
+      },
+      {
+        "id": "E005",
+        "path": "parcel_desk/checkout/orders.py",
+        "revision": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+        "side": "head",
+        "kind": "affected",
+        "start_line": 7,
+        "end_line": 11,
+        "snippet": "    \"\"\"Add the current shipping quote to a validated merchandise subtotal.\"\"\"\n    if subtotal_cents < 0:\n        raise ValueError(\"Subtotal cannot be negative\")\n    delivery_cents = quote_shipping(weight_grams, zone)\n    return subtotal_cents + delivery_cents",
+        "changed_lines": [],
+        "symbol": "order_total",
+        "reference_line": 10,
+        "diff_path": null,
+        "page": null
+      },
+      {
+        "id": "E007",
+        "path": "parcel_desk/shipping/carriers.py",
+        "revision": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+        "side": "head",
+        "kind": "affected",
+        "start_line": 6,
+        "end_line": 14,
+        "snippet": "class DomesticCarrier:\n    def label_price(self, weight_grams: int, zone: str) -> int:\n        \"\"\"Price a shipping label using the domestic rate table.\"\"\"\n        return quote_shipping(weight_grams, zone)\n\n\nclass TrackedCarrier(DomesticCarrier):\n    def label_price(self, weight_grams: int, zone: str) -> int:\n        \"\"\"Add a fixed tracking fee to the domestic label.\"\"\"",
+        "changed_lines": [],
+        "symbol": "label_price",
+        "reference_line": 9,
+        "diff_path": null,
+        "page": null
+      }
+    ],
+    "paths": [
+      {
+        "id": "P001",
+        "path": {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 1,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+                "name": "order_total",
+                "kind": "function",
+                "path": "parcel_desk/checkout/orders.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 10
+            }
+          ]
+        },
+        "affected_id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+        "seed_name": "quote_shipping",
+        "seed_kind": "function",
+        "seed_change": "modified",
+        "seed_path": "parcel_desk/shipping/rates.py",
+        "seed_page": 1,
+        "source_ids": [
+          "E004",
+          "E005"
+        ],
+        "anchor_ids": [
+          "E001",
+          "E002",
+          "E003"
+        ]
+      },
+      {
+        "id": "P002",
+        "path": {
+          "seed_id": "e87d71785ec5543a9330d014a896fffa",
+          "distance": 1,
+          "edges": [
+            {
+              "dependent": {
+                "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+                "name": "label_price",
+                "kind": "method",
+                "path": "parcel_desk/shipping/carriers.py"
+              },
+              "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+              "relationship": "CALLS",
+              "line": 9
+            }
+          ]
+        },
+        "affected_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+        "seed_name": "quote_shipping",
+        "seed_kind": "function",
+        "seed_change": "modified",
+        "seed_path": "parcel_desk/shipping/rates.py",
+        "seed_page": 1,
+        "source_ids": [
+          "E006",
+          "E007"
+        ],
+        "anchor_ids": [
+          "E001",
+          "E002",
+          "E003"
+        ]
+      }
+    ],
+    "checks": {
+      "revision": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+      "checks": {},
+      "combined_status": "pending",
+      "statuses_count": 0,
+      "limited": false
+    },
+    "limitations": [
+      "Static paths show baseline dependencies. Head excerpts do not prove runtime binding.",
+      "CI metadata is contextual. DevGraph does not run PR code or verify individual test failures."
+    ],
+    "rejected_findings": 0
+  }
+}

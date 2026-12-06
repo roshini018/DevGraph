@@ -1,0 +1,569 @@
+{
+  "repo_id": "roshini018/parcel-desk-demo",
+  "nodes": [
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "label": "rates.py",
+      "kind": "file",
+      "file": "parcel_desk/shipping/rates.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py",
+      "label": "test_shipping.py",
+      "kind": "file",
+      "file": "tests/test_shipping.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py",
+      "label": "carriers.py",
+      "kind": "file",
+      "file": "parcel_desk/shipping/carriers.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/__init__.py",
+      "label": "__init__.py",
+      "kind": "file",
+      "file": "parcel_desk/__init__.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py",
+      "label": "reporting.py",
+      "kind": "file",
+      "file": "parcel_desk/reporting.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "label": "orders.py",
+      "kind": "file",
+      "file": "parcel_desk/checkout/orders.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/__init__.py",
+      "label": "__init__.py",
+      "kind": "file",
+      "file": "parcel_desk/checkout/__init__.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/__init__.py",
+      "label": "__init__.py",
+      "kind": "file",
+      "file": "parcel_desk/shipping/__init__.py",
+      "start_line": null,
+      "end_line": null,
+      "signature": null,
+      "docstring": null,
+      "language": "Python",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "label": "quote_shipping",
+      "kind": "function",
+      "file": "parcel_desk/shipping/rates.py",
+      "start_line": 6,
+      "end_line": 12,
+      "signature": "def quote_shipping(weight_grams: int, zone: str) -> int:",
+      "docstring": "Return the base zone fee and surcharge for parcels over one kilogram.",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+      "label": "shipment_total",
+      "kind": "function",
+      "file": "parcel_desk/reporting.py",
+      "start_line": 6,
+      "end_line": 8,
+      "signature": "def shipment_total(subtotal_cents: int, weight_grams: int, zone: str) -> int:",
+      "docstring": "Calculate the same total shown at checkout.",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "label": "order_total",
+      "kind": "function",
+      "file": "parcel_desk/checkout/orders.py",
+      "start_line": 6,
+      "end_line": 11,
+      "signature": "def order_total(subtotal_cents: int, weight_grams: int, zone: str) -> int:",
+      "docstring": "Add the current shipping quote to a validated merchandise subtotal.",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "label": "TrackedCarrier",
+      "kind": "class",
+      "file": "parcel_desk/shipping/carriers.py",
+      "start_line": 12,
+      "end_line": 15,
+      "signature": "class TrackedCarrier(DomesticCarrier):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "label": "DomesticCarrier",
+      "kind": "class",
+      "file": "parcel_desk/shipping/carriers.py",
+      "start_line": 6,
+      "end_line": 9,
+      "signature": "class DomesticCarrier:",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "label": "ShippingTests",
+      "kind": "class",
+      "file": "tests/test_shipping.py",
+      "start_line": 8,
+      "end_line": 24,
+      "signature": "class ShippingTests(unittest.TestCase):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_invalid_weight_is_rejected",
+      "label": "test_invalid_weight_is_rejected",
+      "kind": "method",
+      "file": "tests/test_shipping.py",
+      "start_line": 18,
+      "end_line": 20,
+      "signature": "def test_invalid_weight_is_rejected(self):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected",
+      "label": "test_unsupported_zone_is_rejected",
+      "kind": "method",
+      "file": "tests/test_shipping.py",
+      "start_line": 22,
+      "end_line": 24,
+      "signature": "def test_unsupported_zone_is_rejected(self):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_heavy_parcel_report_includes_surcharge",
+      "label": "test_heavy_parcel_report_includes_surcharge",
+      "kind": "method",
+      "file": "tests/test_shipping.py",
+      "start_line": 12,
+      "end_line": 13,
+      "signature": "def test_heavy_parcel_report_includes_surcharge(self):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_tracking_adds_service_fee",
+      "label": "test_tracking_adds_service_fee",
+      "kind": "method",
+      "file": "tests/test_shipping.py",
+      "start_line": 15,
+      "end_line": 16,
+      "signature": "def test_tracking_adds_service_fee(self):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:TrackedCarrier:label_price",
+      "label": "label_price",
+      "kind": "method",
+      "file": "parcel_desk/shipping/carriers.py",
+      "start_line": 13,
+      "end_line": 15,
+      "signature": "def label_price(self, weight_grams: int, zone: str) -> int:",
+      "docstring": "Add a fixed tracking fee to the domestic label.",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+      "label": "label_price",
+      "kind": "method",
+      "file": "parcel_desk/shipping/carriers.py",
+      "start_line": 7,
+      "end_line": 9,
+      "signature": "def label_price(self, weight_grams: int, zone: str) -> int:",
+      "docstring": "Price a shipping label using the domestic rate table.",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate",
+      "label": "test_checkout_uses_regional_base_rate",
+      "kind": "method",
+      "file": "tests/test_shipping.py",
+      "start_line": 9,
+      "end_line": 10,
+      "signature": "def test_checkout_uses_regional_base_rate(self):",
+      "docstring": "",
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:import:5",
+      "label": "from parcel_desk.shipping.carriers import DomesticCarrier, TrackedCarrier",
+      "kind": "import",
+      "file": "tests/test_shipping.py",
+      "start_line": 5,
+      "end_line": 5,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:import:3",
+      "label": "from parcel_desk.checkout.orders import order_total",
+      "kind": "import",
+      "file": "parcel_desk/reporting.py",
+      "start_line": 3,
+      "end_line": 3,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:import:1",
+      "label": "import unittest",
+      "kind": "import",
+      "file": "tests/test_shipping.py",
+      "start_line": 1,
+      "end_line": 1,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:import:3",
+      "label": "from parcel_desk.shipping.rates import quote_shipping",
+      "kind": "import",
+      "file": "parcel_desk/shipping/carriers.py",
+      "start_line": 3,
+      "end_line": 3,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:import:3",
+      "label": "from parcel_desk.checkout.orders import order_total",
+      "kind": "import",
+      "file": "tests/test_shipping.py",
+      "start_line": 3,
+      "end_line": 3,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:import:4",
+      "label": "from parcel_desk.reporting import shipment_total",
+      "kind": "import",
+      "file": "tests/test_shipping.py",
+      "start_line": 4,
+      "end_line": 4,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:import:3",
+      "label": "from parcel_desk.shipping.rates import quote_shipping",
+      "kind": "import",
+      "file": "parcel_desk/checkout/orders.py",
+      "start_line": 3,
+      "end_line": 3,
+      "signature": null,
+      "docstring": null,
+      "language": null,
+      "properties": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py->IMPORTS->roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "kind": "IMPORTS",
+      "properties": {
+        "line": 3
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py->IMPORTS->roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "kind": "IMPORTS",
+      "properties": {
+        "line": 3
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py->IMPORTS->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py",
+      "kind": "IMPORTS",
+      "properties": {
+        "line": 5
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py->IMPORTS->roshini018/parcel-desk-demo:parcel_desk/reporting.py",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/reporting.py",
+      "kind": "IMPORTS",
+      "properties": {
+        "line": 4
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py->IMPORTS->roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "kind": "IMPORTS",
+      "properties": {
+        "line": 3
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py->IMPORTS->roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/reporting.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "kind": "IMPORTS",
+      "properties": {
+        "line": 3
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_invalid_weight_is_rejected->CALLS->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_invalid_weight_is_rejected",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "kind": "CALLS",
+      "properties": {
+        "line": 20
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected->CALLS->roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "kind": "CALLS",
+      "properties": {
+        "line": 24
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_heavy_parcel_report_includes_surcharge->CALLS->roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_heavy_parcel_report_includes_surcharge",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+      "kind": "CALLS",
+      "properties": {
+        "line": 13
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_tracking_adds_service_fee->CALLS->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_tracking_adds_service_fee",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "kind": "CALLS",
+      "properties": {
+        "line": 16
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price->CALLS->roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "kind": "CALLS",
+      "properties": {
+        "line": 9
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total->CALLS->roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "kind": "CALLS",
+      "properties": {
+        "line": 8
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate->CALLS->roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "kind": "CALLS",
+      "properties": {
+        "line": 10
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total->CALLS->roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "kind": "CALLS",
+      "properties": {
+        "line": 10
+      }
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py->DEFINES->roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier->DEFINES->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:TrackedCarrier:label_price",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:TrackedCarrier:label_price",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py->DEFINES->roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py",
+      "target": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py->DEFINES->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py->DEFINES->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/reporting.py->DEFINES->roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/reporting.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/reporting.py:function:shipment_total",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py->DEFINES->roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/checkout/orders.py:function:order_total",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier->DEFINES->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:method:DomesticCarrier:label_price",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests->DEFINES->roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_invalid_weight_is_rejected",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "target": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_invalid_weight_is_rejected",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests->DEFINES->roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "target": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_unsupported_zone_is_rejected",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests->DEFINES->roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_heavy_parcel_report_includes_surcharge",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "target": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_heavy_parcel_report_includes_surcharge",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests->DEFINES->roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_tracking_adds_service_fee",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "target": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_tracking_adds_service_fee",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests->DEFINES->roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate",
+      "source": "roshini018/parcel-desk-demo:tests/test_shipping.py:class:ShippingTests",
+      "target": "roshini018/parcel-desk-demo:tests/test_shipping.py:method:ShippingTests:test_checkout_uses_regional_base_rate",
+      "kind": "DEFINES",
+      "properties": {}
+    },
+    {
+      "id": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier->INHERITS->roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "source": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:TrackedCarrier",
+      "target": "roshini018/parcel-desk-demo:parcel_desk/shipping/carriers.py:class:DomesticCarrier",
+      "kind": "INHERITS",
+      "properties": {}
+    }
+  ],
+  "total_nodes": 28,
+  "total_edges": 28
+}

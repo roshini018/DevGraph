@@ -1,0 +1,77 @@
+{
+  "repo_id": "roshini018/parcel-desk-demo",
+  "number": 1,
+  "base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+  "head_sha": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+  "merge_base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+  "depth": 2,
+  "snapshot": {
+    "status": "legacy",
+    "branch": "main",
+    "commit": null,
+    "reference": null,
+    "partial": null
+  },
+  "summary": {
+    "changed_files": 1,
+    "inspected_files": 1,
+    "analyzed_files": 1,
+    "changed_symbols": 1,
+    "unmapped_symbols": 1,
+    "direct_symbols": null,
+    "indirect_symbols": null,
+    "affected_files": null
+  },
+  "files": [
+    {
+      "path": "parcel_desk/shipping/rates.py",
+      "previous_path": null,
+      "change": "modified",
+      "page": 1,
+      "analysis": "complete",
+      "reason": null,
+      "unsupported": false
+    }
+  ],
+  "seeds": [
+    {
+      "id": "e87d71785ec5543a9330d014a896fffa",
+      "name": "quote_shipping",
+      "kind": "function",
+      "path": "parcel_desk/shipping/rates.py",
+      "page": 1,
+      "change": "modified",
+      "mapping": "candidate",
+      "graph_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping",
+      "symbol": {
+        "status": "modified",
+        "old": {
+          "path": "parcel_desk/shipping/rates.py",
+          "name": "quote_shipping",
+          "kind": "function",
+          "parent": null,
+          "signature": "def quote_shipping(weight_grams: int, zone: str) -> int:",
+          "start_line": 6,
+          "end_line": 12,
+          "commit": "e208ba88edd2983b5330a85102859ec294548460"
+        },
+        "new": {
+          "path": "parcel_desk/shipping/rates.py",
+          "name": "quote_shipping",
+          "kind": "function",
+          "parent": null,
+          "signature": "def quote_shipping(weight_grams: int, zone: str, insured: bool) -> int:",
+          "start_line": 6,
+          "end_line": 14,
+          "commit": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637"
+        },
+        "graph_id": "roshini018/parcel-desk-demo:parcel_desk/shipping/rates.py:function:quote_shipping"
+      }
+    }
+  ],
+  "affected": [],
+  "affected_files": [],
+  "limitations": [
+    "Some existing changed symbols could not be verified in the graph."
+  ]
+}

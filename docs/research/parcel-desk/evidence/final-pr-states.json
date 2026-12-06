@@ -1,0 +1,30 @@
+{
+  "breaking-insurance": {
+    "number": 1,
+    "url": "https://github.com/roshini018/parcel-desk-demo/pull/1",
+    "status": "open",
+    "merged_at": null,
+    "base": {
+      "ref": "main",
+      "sha": "e208ba88edd2983b5330a85102859ec294548460"
+    },
+    "head": {
+      "ref": "breaking-insurance",
+      "sha": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637"
+    }
+  },
+  "compatible-insurance": {
+    "number": 2,
+    "url": "https://github.com/roshini018/parcel-desk-demo/pull/2",
+    "status": "open",
+    "merged_at": null,
+    "base": {
+      "ref": "main",
+      "sha": "e208ba88edd2983b5330a85102859ec294548460"
+    },
+    "head": {
+      "ref": "compatible-insurance",
+      "sha": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+    }
+  }
+}

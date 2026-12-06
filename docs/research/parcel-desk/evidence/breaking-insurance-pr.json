@@ -1,0 +1,22 @@
+{
+  "number": 1,
+  "title": "Add intentionally breaking insurance argument",
+  "description": "**Intentional defect for DevGraph evaluation. Keep this PR open. Do not merge.**\n\nThis proposal adds a required insured argument to quote_shipping while leaving its checkout and carrier callers unchanged. Both still pass two arguments. The baseline passes five unit tests and this proposal produces five TypeErrors for the missing argument.",
+  "author": "roshini018",
+  "created_at": "2026-12-06T06:29:18Z",
+  "updated_at": "2026-12-06T06:29:18Z",
+  "status": "open",
+  "merged_at": null,
+  "base": {
+    "ref": "main",
+    "sha": "e208ba88edd2983b5330a85102859ec294548460"
+  },
+  "head": {
+    "ref": "breaking-insurance",
+    "sha": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637"
+  },
+  "changed_files": 1,
+  "additions": 5,
+  "deletions": 3,
+  "url": "https://github.com/roshini018/parcel-desk-demo/pull/1"
+}

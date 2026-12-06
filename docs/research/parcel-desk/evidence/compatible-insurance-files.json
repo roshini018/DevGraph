@@ -1,0 +1,244 @@
+{
+  "items": [
+    {
+      "path": "parcel_desk/shipping/rates.py",
+      "previous_path": null,
+      "status": "modified",
+      "github_status": "modified",
+      "additions": 5,
+      "deletions": 3,
+      "patch_status": "available",
+      "hunks": [
+        {
+          "header": "@@ -3,10 +3,12 @@",
+          "old": {
+            "start": 3,
+            "count": 10
+          },
+          "new": {
+            "start": 3,
+            "count": 12
+          },
+          "lines": [
+            {
+              "kind": "context",
+              "text": "ZONE_FEES = {\"local\": 350, \"regional\": 550, \"national\": 850}",
+              "old_line": 3,
+              "new_line": 3
+            },
+            {
+              "kind": "context",
+              "text": "",
+              "old_line": 4,
+              "new_line": 4
+            },
+            {
+              "kind": "context",
+              "text": "",
+              "old_line": 5,
+              "new_line": 5
+            },
+            {
+              "kind": "deletion",
+              "text": "def quote_shipping(weight_grams: int, zone: str) -> int:",
+              "old_line": 6,
+              "new_line": null
+            },
+            {
+              "kind": "deletion",
+              "text": "    \"\"\"Return the base zone fee and surcharge for parcels over one kilogram.\"\"\"",
+              "old_line": 7,
+              "new_line": null
+            },
+            {
+              "kind": "addition",
+              "text": "def quote_shipping(weight_grams: int, zone: str, *, insured: bool = False) -> int:",
+              "old_line": null,
+              "new_line": 6
+            },
+            {
+              "kind": "addition",
+              "text": "    \"\"\"Return a quote with optional, opt-in parcel insurance.\"\"\"",
+              "old_line": null,
+              "new_line": 7
+            },
+            {
+              "kind": "context",
+              "text": "    if weight_grams <= 0:",
+              "old_line": 8,
+              "new_line": 8
+            },
+            {
+              "kind": "context",
+              "text": "        raise ValueError(\"Parcel weight must be positive\")",
+              "old_line": 9,
+              "new_line": 9
+            },
+            {
+              "kind": "context",
+              "text": "    if zone not in ZONE_FEES:",
+              "old_line": 10,
+              "new_line": 10
+            },
+            {
+              "kind": "context",
+              "text": "        raise ValueError(f\"Unknown shipping zone: {zone}\")",
+              "old_line": 11,
+              "new_line": 11
+            },
+            {
+              "kind": "deletion",
+              "text": "    return ZONE_FEES[zone] + (200 if weight_grams > 1000 else 0)",
+              "old_line": 12,
+              "new_line": null
+            },
+            {
+              "kind": "addition",
+              "text": "    oversize_fee = 200 if weight_grams > 1000 else 0",
+              "old_line": null,
+              "new_line": 12
+            },
+            {
+              "kind": "addition",
+              "text": "    insurance_fee = 175 if insured else 0",
+              "old_line": null,
+              "new_line": 13
+            },
+            {
+              "kind": "addition",
+              "text": "    return ZONE_FEES[zone] + oversize_fee + insurance_fee",
+              "old_line": null,
+              "new_line": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "tests/test_shipping.py",
+      "previous_path": null,
+      "status": "modified",
+      "github_status": "modified",
+      "additions": 5,
+      "deletions": 0,
+      "patch_status": "available",
+      "hunks": [
+        {
+          "header": "@@ -3,6 +3,7 @@",
+          "old": {
+            "start": 3,
+            "count": 6
+          },
+          "new": {
+            "start": 3,
+            "count": 7
+          },
+          "lines": [
+            {
+              "kind": "context",
+              "text": "from parcel_desk.checkout.orders import order_total",
+              "old_line": 3,
+              "new_line": 3
+            },
+            {
+              "kind": "context",
+              "text": "from parcel_desk.reporting import shipment_total",
+              "old_line": 4,
+              "new_line": 4
+            },
+            {
+              "kind": "context",
+              "text": "from parcel_desk.shipping.carriers import DomesticCarrier, TrackedCarrier",
+              "old_line": 5,
+              "new_line": 5
+            },
+            {
+              "kind": "addition",
+              "text": "from parcel_desk.shipping.rates import quote_shipping",
+              "old_line": null,
+              "new_line": 6
+            },
+            {
+              "kind": "context",
+              "text": "",
+              "old_line": 6,
+              "new_line": 7
+            },
+            {
+              "kind": "context",
+              "text": "",
+              "old_line": 7,
+              "new_line": 8
+            },
+            {
+              "kind": "context",
+              "text": "class ShippingTests(unittest.TestCase):",
+              "old_line": 8,
+              "new_line": 9
+            }
+          ]
+        },
+        {
+          "header": "@@ -22,3 +23,7 @@ def test_invalid_weight_is_rejected(self):",
+          "old": {
+            "start": 22,
+            "count": 3
+          },
+          "new": {
+            "start": 23,
+            "count": 7
+          },
+          "lines": [
+            {
+              "kind": "context",
+              "text": "    def test_unsupported_zone_is_rejected(self):",
+              "old_line": 22,
+              "new_line": 23
+            },
+            {
+              "kind": "context",
+              "text": "        with self.assertRaises(ValueError):",
+              "old_line": 23,
+              "new_line": 24
+            },
+            {
+              "kind": "context",
+              "text": "            order_total(1000, 250, \"international\")",
+              "old_line": 24,
+              "new_line": 25
+            },
+            {
+              "kind": "addition",
+              "text": "",
+              "old_line": null,
+              "new_line": 26
+            },
+            {
+              "kind": "addition",
+              "text": "    def test_insurance_is_opt_in(self):",
+              "old_line": null,
+              "new_line": 27
+            },
+            {
+              "kind": "addition",
+              "text": "        self.assertEqual(quote_shipping(750, \"regional\"), 550)",
+              "old_line": null,
+              "new_line": 28
+            },
+            {
+              "kind": "addition",
+              "text": "        self.assertEqual(quote_shipping(750, \"regional\", insured=True), 725)",
+              "old_line": null,
+              "new_line": 29
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "page": 1,
+  "has_next": false,
+  "limited": false,
+  "base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+  "head_sha": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+}

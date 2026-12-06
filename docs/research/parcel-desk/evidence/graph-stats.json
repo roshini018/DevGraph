@@ -1,0 +1,27 @@
+{
+  "repo_id": "roshini018/parcel-desk-demo",
+  "files_count": 8,
+  "classes_count": 3,
+  "functions_count": 3,
+  "methods_count": 7,
+  "interfaces_count": 0,
+  "imports_count": 7,
+  "chunks_count": 17,
+  "total_symbols": 20,
+  "relationships_count": 52,
+  "node_counts_by_label": {
+    "CodeChunk": 17,
+    "Method": 7,
+    "Import": 7,
+    "File": 8,
+    "Function": 3,
+    "Class": 3
+  },
+  "relationship_counts_by_type": {
+    "CALLS": 8,
+    "DEFINES": 13,
+    "HAS_CHUNK": 17,
+    "INHERITS": 1,
+    "IMPORTS": 13
+  }
+}

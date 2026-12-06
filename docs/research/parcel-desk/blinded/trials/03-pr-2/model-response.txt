@@ -1,0 +1,4 @@
+{
+  "summary": "Modified quote_shipping to accept an optional keyword argument 'insured' for parcel insurance.",
+  "findings": []
+}

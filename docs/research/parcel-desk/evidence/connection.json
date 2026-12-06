@@ -1,0 +1,21 @@
+{
+  "id": "roshini018/parcel-desk-demo",
+  "repo_id": "roshini018/parcel-desk-demo",
+  "repo_name": "parcel-desk-demo",
+  "full_name": "roshini018/parcel-desk-demo",
+  "branch": "main",
+  "status": {
+    "state": "ready",
+    "stage": "Repository roshini018/parcel-desk-demo indexed (8 files)",
+    "progress": 100,
+    "files_total": 8,
+    "files_done": 8,
+    "error": null,
+    "updated_at": "2026-12-06T06:32:34.180173+00:00"
+  },
+  "file_count": 8,
+  "symbol_count": 20,
+  "edge_count": 52,
+  "language": "Unknown",
+  "updated_at": "2026-12-06T06:32:34.180173+00:00"
+}

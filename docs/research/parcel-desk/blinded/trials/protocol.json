@@ -1,0 +1,45 @@
+{
+  "order_by_pr_number": [
+    1,
+    2,
+    2,
+    1,
+    1,
+    2
+  ],
+  "trials_per_pr": 3,
+  "model": "gemini-3.5-flash-lite",
+  "temperature": 0.1,
+  "max_output_tokens": 4500,
+  "removed_fields": [
+    "pull_request.title",
+    "pull_request.description"
+  ],
+  "retry_or_fallback": false,
+  "revision_manifest": {
+    "repository": "https://github.com/roshini018/parcel-desk-demo",
+    "baseline": "e208ba88edd2983b5330a85102859ec294548460",
+    "heads": {
+      "breaking-insurance": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637",
+      "compatible-insurance": "3e80de2463e7f2f88deeb839ed984b84f17a0a7d"
+    },
+    "pull_requests": {
+      "breaking-insurance": {
+        "number": 1,
+        "url": "https://github.com/roshini018/parcel-desk-demo/pull/1",
+        "merge_base": "e208ba88edd2983b5330a85102859ec294548460"
+      },
+      "compatible-insurance": {
+        "number": 2,
+        "url": "https://github.com/roshini018/parcel-desk-demo/pull/2",
+        "merge_base": "e208ba88edd2983b5330a85102859ec294548460"
+      }
+    }
+  },
+  "source_fingerprints": {
+    "Backend/app/pr_review.py": "c3f3bd5f19a57c94248d4e7e64a9ad6a0ebadef1a7aa7cc5ebf2eabeb8d1f52e",
+    "Backend/app/pr_review_evidence.py": "c01d29b8d8383c268ac0600b09402c0aefce1627d0b147db71e2da181f5e0fca",
+    "Backend/app/pr_review_models.py": "d14401911eabed514a81fa1d34a947918ab129fa06f9a128fbf338adfdb38d28",
+    "Backend/app/agent.py": "fe1217c363c27d1e769af8cd5ddfa53aabd9e9253a0706460dcb285a6e72fd15"
+  }
+}

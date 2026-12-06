@@ -1,0 +1,31 @@
+{
+  "summary": "Modified quote_shipping to require an insured parameter, breaking callers such as order_total, DomesticCarrier.label_price, and shipment_total that call it without the new argument.",
+  "findings": [
+    {
+      "title": "Missing required argument 'insured' in quote_shipping calls",
+      "severity": "high",
+      "category": "breaking_api",
+      "explanation": "The function quote_shipping in parcel_desk/shipping/rates.py was modified to accept a mandatory 'insured' parameter without a default value. However, existing callers like order_total in parcel_desk/checkout/orders.py and label_price in parcel_desk/shipping/carriers.py still invoke quote_shipping with only two arguments, causing a TypeError at runtime.",
+      "consequence": "Calling functions that invoke quote_shipping will raise a TypeError due to the missing required positional argument.",
+      "resolution": "Provide a default value for the 'insured' parameter in quote_shipping (e.g., insured: bool = False) or update all callers to supply the required argument.",
+      "path_ids": ["P001", "P002"],
+      "citations": [
+        {
+          "evidence_id": "E002",
+          "start_line": 6,
+          "end_line": 6
+        },
+        {
+          "evidence_id": "E005",
+          "start_line": 10,
+          "end_line": 10
+        },
+        {
+          "evidence_id": "E007",
+          "start_line": 9,
+          "end_line": 9
+        }
+      ]
+    }
+  ]
+}

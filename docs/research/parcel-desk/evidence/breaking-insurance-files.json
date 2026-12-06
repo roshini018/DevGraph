@@ -1,0 +1,123 @@
+{
+  "items": [
+    {
+      "path": "parcel_desk/shipping/rates.py",
+      "previous_path": null,
+      "status": "modified",
+      "github_status": "modified",
+      "additions": 5,
+      "deletions": 3,
+      "patch_status": "available",
+      "hunks": [
+        {
+          "header": "@@ -3,10 +3,12 @@",
+          "old": {
+            "start": 3,
+            "count": 10
+          },
+          "new": {
+            "start": 3,
+            "count": 12
+          },
+          "lines": [
+            {
+              "kind": "context",
+              "text": "ZONE_FEES = {\"local\": 350, \"regional\": 550, \"national\": 850}",
+              "old_line": 3,
+              "new_line": 3
+            },
+            {
+              "kind": "context",
+              "text": "",
+              "old_line": 4,
+              "new_line": 4
+            },
+            {
+              "kind": "context",
+              "text": "",
+              "old_line": 5,
+              "new_line": 5
+            },
+            {
+              "kind": "deletion",
+              "text": "def quote_shipping(weight_grams: int, zone: str) -> int:",
+              "old_line": 6,
+              "new_line": null
+            },
+            {
+              "kind": "deletion",
+              "text": "    \"\"\"Return the base zone fee and surcharge for parcels over one kilogram.\"\"\"",
+              "old_line": 7,
+              "new_line": null
+            },
+            {
+              "kind": "addition",
+              "text": "def quote_shipping(weight_grams: int, zone: str, insured: bool) -> int:",
+              "old_line": null,
+              "new_line": 6
+            },
+            {
+              "kind": "addition",
+              "text": "    \"\"\"Return a quote with an optional insurance charge selected by the caller.\"\"\"",
+              "old_line": null,
+              "new_line": 7
+            },
+            {
+              "kind": "context",
+              "text": "    if weight_grams <= 0:",
+              "old_line": 8,
+              "new_line": 8
+            },
+            {
+              "kind": "context",
+              "text": "        raise ValueError(\"Parcel weight must be positive\")",
+              "old_line": 9,
+              "new_line": 9
+            },
+            {
+              "kind": "context",
+              "text": "    if zone not in ZONE_FEES:",
+              "old_line": 10,
+              "new_line": 10
+            },
+            {
+              "kind": "context",
+              "text": "        raise ValueError(f\"Unknown shipping zone: {zone}\")",
+              "old_line": 11,
+              "new_line": 11
+            },
+            {
+              "kind": "deletion",
+              "text": "    return ZONE_FEES[zone] + (200 if weight_grams > 1000 else 0)",
+              "old_line": 12,
+              "new_line": null
+            },
+            {
+              "kind": "addition",
+              "text": "    oversize_fee = 200 if weight_grams > 1000 else 0",
+              "old_line": null,
+              "new_line": 12
+            },
+            {
+              "kind": "addition",
+              "text": "    insurance_fee = 175 if insured else 0",
+              "old_line": null,
+              "new_line": 13
+            },
+            {
+              "kind": "addition",
+              "text": "    return ZONE_FEES[zone] + oversize_fee + insurance_fee",
+              "old_line": null,
+              "new_line": 14
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "page": 1,
+  "has_next": false,
+  "limited": false,
+  "base_sha": "e208ba88edd2983b5330a85102859ec294548460",
+  "head_sha": "70fa3a1cdbe42bdc3474ac86aac2ba436b6bd637"
+}
