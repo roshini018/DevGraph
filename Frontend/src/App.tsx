@@ -59,6 +59,7 @@ export const App: React.FC = () => {
           <Route index element={<CodeViewPage />} />
           <Route path="graph" element={<Suspense fallback={<WorkspaceLoading />}><GraphViewPage /></Suspense>} />
           <Route path="impact" element={<Suspense fallback={<WorkspaceLoading />}><ImpactViewPage /></Suspense>} />
+          <Route path="pulls" element={null} />
           <Route path="connections" element={<ConnectionsViewPage />} />
           <Route path="assistant" element={<AssistantViewPage />} />
         </Route>

@@ -8,6 +8,7 @@ Zero native C-extension dependencies.
 
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -16,6 +17,7 @@ from qdrant_client import AsyncQdrantClient
 
 from app.config import get_settings
 from app.hybrid_rag import hybrid_retrieve
+from app.repo_id import normalize_repo_id
 
 logger = logging.getLogger(__name__)
 
@@ -46,62 +48,114 @@ class AgentState:
 # ---------------------------------------------------------------------------
 
 
-async def _call_openai(prompt: str, api_key: str, model: str = "gpt-4o-mini") -> str:
-    """Call OpenAI Chat Completions API."""
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as http:
-            resp = await http.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": "You are DevGraph, an expert code analysis assistant. Answer questions about codebases using ONLY the provided code context. Cite specific files and line numbers."},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.1,
-                    "max_tokens": 2000,
-                },
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                return data["choices"][0]["message"]["content"]
-            else:
-                logger.warning("OpenAI API returned %d: %s", resp.status_code, resp.text[:200])
-    except Exception as exc:
-        logger.warning("OpenAI API call failed: %s", exc)
-    return ""
+@dataclass(frozen=True)
+class ModelOutput:
+    text: str
+    provider: str
+    model: str
 
 
-async def _call_gemini(prompt: str, api_key: str, model: str = "gemini-3.5-flash-lite") -> str:
-    """Call Google Gemini API with automatic fallback across active production models."""
-    candidate_models = [model, "gemini-3.5-flash-lite", "gemini-3.8-flash"]
-    seen = set()
-    models_to_try = [m for m in candidate_models if m and not (m in seen or seen.add(m))]
+class ModelError(Exception):
+    def __init__(self, status: int, message: str):
+        self.status = status
+        super().__init__(message)
 
-    async with httpx.AsyncClient(timeout=15.0) as http:
-        for mod in models_to_try:
+
+OPENAI_MODEL = "gpt-4o-mini"
+GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+QA_SYSTEM = "You are DevGraph, a code analysis assistant. Use only the provided code context and cite file paths and line numbers."
+
+
+async def generate_model(
+    provider: str, api_key: str, system: str, prompt: str, *,
+    json_output: bool = False, response_schema: dict | None = None, max_tokens: int = 2000,
+    model: str | None = None,
+) -> ModelOutput:
+    """Shared server-side LLM transport. Provider bodies and request exceptions stay private."""
+    if provider == "openai":
+        models = (model or OPENAI_MODEL,)
+    elif provider == "gemini":
+        models = tuple(dict.fromkeys((model or GEMINI_MODELS[0], *GEMINI_MODELS)))
+    else:
+        raise ModelError(503, "No supported model provider is configured.")
+
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as http:
+        for selected in models:
             try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent?key={api_key}"
-                resp = await http.post(
-                    url,
-                    json={
-                        "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2000},
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    candidates = data.get("candidates", [])
-                    if candidates:
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            return parts[0].get("text", "")
+                if provider == "openai":
+                    payload = {
+                        "model": selected, "temperature": 0.1, "max_completion_tokens": max_tokens, "store": False,
+                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                    }
+                    if response_schema is not None:
+                        payload["response_format"] = {
+                            "type": "json_schema",
+                            "json_schema": {"name": "structured_response", "schema": response_schema, "strict": True},
+                        }
+                    elif json_output:
+                        payload["response_format"] = {"type": "json_object"}
+                    response = await http.post(
+                        "https://api.openai.com/v1/chat/completions", json=payload,
+                        headers={"Authorization": f"Bearer {api_key}"},
+                    )
                 else:
-                    logger.warning("Gemini model %s returned %d: %s", mod, resp.status_code, resp.text[:200])
-            except Exception as exc:
-                logger.warning("Gemini model %s call failed: %s", mod, exc)
-    return ""
+                    generation = {"temperature": 0.1, "maxOutputTokens": max_tokens}
+                    if json_output or response_schema is not None:
+                        generation["responseMimeType"] = "application/json"
+                    if response_schema is not None:
+                        generation["responseJsonSchema"] = response_schema
+                    response = await http.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{selected}:generateContent",
+                        headers={"x-goog-api-key": api_key},
+                        json={"systemInstruction": {"parts": [{"text": system}]},
+                              "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                              "generationConfig": generation},
+                    )
+            except httpx.TimeoutException:
+                raise ModelError(504, "The model provider timed out.") from None
+            except httpx.RequestError:
+                raise ModelError(502, "Could not reach the model provider.") from None
+            if response.status_code == 404 and selected != models[-1]:
+                continue
+            if response.status_code == 429:
+                raise ModelError(429, "The model provider rate limit was reached.")
+            if response.status_code in (401, 403):
+                raise ModelError(503, "The configured model provider denied access.")
+            if response.status_code != 200:
+                raise ModelError(502, "The model provider could not complete generation.")
+            try:
+                data = response.json()
+                if provider == "openai":
+                    choice = data["choices"][0]
+                    text = choice["message"]["content"] if choice["finish_reason"] == "stop" else ""
+                    actual = data.get("model")
+                else:
+                    choice = data["candidates"][0]
+                    text = "".join(part.get("text", "") for part in choice["content"]["parts"]
+                                   if not part.get("thought")) if choice.get("finishReason") == "STOP" else ""
+                    actual = data.get("modelVersion")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("Empty or incomplete generation")
+                return ModelOutput(text, provider, actual if isinstance(actual, str) and actual else selected)
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                raise ModelError(502, "The model returned an incomplete or invalid response.") from None
+    raise ModelError(502, "No configured model was available.")
+
+
+async def _call_openai(prompt: str, api_key: str, model: str = OPENAI_MODEL) -> str:
+    try:
+        return (await generate_model("openai", api_key, QA_SYSTEM, prompt, model=model)).text
+    except ModelError as exc:
+        logger.warning("OpenAI generation failed (status %d)", exc.status)
+        return ""
+
+
+async def _call_gemini(prompt: str, api_key: str, model: str = GEMINI_MODELS[0]) -> str:
+    try:
+        return (await generate_model("gemini", api_key, QA_SYSTEM, prompt, model=model)).text
+    except ModelError as exc:
+        logger.warning("Gemini generation failed (status %d)", exc.status)
+        return ""
 
 
 def _get_llm_config() -> tuple[str, str] | None:
@@ -316,7 +370,8 @@ async def run_agent(
     Returns an AskResult-compatible dict with answer, verified, citations, latency_ms.
     """
     t0 = time.monotonic()
-    state = AgentState(question=question, repo_id=repo_id)
+    clean_repo_id = normalize_repo_id(repo_id)
+    state = AgentState(question=question, repo_id=clean_repo_id)
 
     # Stage 1: Plan
     _plan(state)

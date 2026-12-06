@@ -14,6 +14,7 @@ from app.graph import create_neo4j_driver, get_graph_stats
 from app.repo_id import normalize_repo_id
 from app.routes.graph import graph_router
 from app.routes.parse import parse_router
+from app.routes.pull_requests import pull_router
 from app.vector_store import create_qdrant_client
 from fastapi import FastAPI, Request, Response, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -135,6 +136,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="DevGraph API", lifespan=lifespan)
+# Register the specific PR file route before the graph router’s catch-all file route.
+app.include_router(pull_router)
 app.include_router(parse_router)
 app.include_router(graph_router)
 

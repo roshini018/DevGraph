@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import {
   Search,
+  CircleUserRound,
   Sparkles,
   GitBranch,
   LogOut,
@@ -25,6 +26,8 @@ export const WorkspaceTopBar: React.FC = () => {
   } = useAppStore();
 
   const [searchOpen, setSearchOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const avatarMenuRef = useRef<HTMLDivElement>(null);
 
@@ -57,32 +60,58 @@ export const WorkspaceTopBar: React.FC = () => {
 
   // Determine current active view tab
   const currentPath = location.pathname;
-  let activeTab: 'code' | 'graph' | 'impact' = 'code';
-  if (currentPath.includes('/graph')) {
+  let activeTab: 'code' | 'graph' | 'impact' | 'pulls' = 'code';
+  if (currentPath.replace(/\/+$/, '').endsWith('/pulls')) {
+    activeTab = 'pulls';
+  } else if (currentPath.includes('/graph')) {
     activeTab = 'graph';
   } else if (currentPath.includes('/impact')) {
     activeTab = 'impact';
   }
 
-  const handleTabClick = (tab: 'code' | 'graph' | 'impact') => {
+  const handleTabClick = (tab: 'code' | 'graph' | 'impact' | 'pulls') => {
     if (tab === 'code') navigate(`/w/${repoSlug}`);
     else if (tab === 'graph') navigate(`/w/${repoSlug}/graph`);
     else if (tab === 'impact') navigate(`/w/${repoSlug}/impact`);
+    else if (tab === 'pulls') navigate(`/w/${repoSlug}/pulls`);
   };
 
-  const handleDisconnect = () => {
-    disconnectGithub();
-    navigate('/connect');
+  useEffect(() => {
+    function toggleSearch(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setSearchOpen(open => !open);
+      }
+    }
+    window.addEventListener('keydown', toggleSearch);
+    return () => window.removeEventListener('keydown', toggleSearch);
+  }, []);
+
+  const handleDisconnect = async () => {
+    if (!user) {
+      navigate('/connect');
+      return;
+    }
+    setSigningOut(true);
+    setSignOutError('');
+    try {
+      await disconnectGithub();
+      navigate('/connect');
+    } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : 'Could not sign out. Please retry.');
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   return (
     <>
       <header
         role="banner"
-        className="h-12 w-full bg-surface border-b border-line px-3 flex items-center justify-between select-none z-30 shrink-0 font-sans text-xs"
+        className="z-50 flex h-20 w-full shrink-0 flex-wrap items-center justify-between border-b border-line bg-surface px-3 font-sans text-xs select-none md:h-12 md:flex-nowrap"
       >
         {/* Left Section: Logo Mark, Slash Breadcrumb, Branch Pill, Status Dot */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex min-w-0 flex-1 items-center gap-2 md:gap-3">
           {/* Logo Mark */}
           <Tooltip content="DevGraph Repositories" side="bottom">
             <button
@@ -103,7 +132,7 @@ export const WorkspaceTopBar: React.FC = () => {
           </Tooltip>
 
           {/* Slash Breadcrumb 'acme / my-store' */}
-          <nav aria-label="Breadcrumb" className="flex items-center text-xs font-mono truncate">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center truncate font-mono text-xs">
             <button
               type="button"
               onClick={() => navigate('/repos')}
@@ -119,35 +148,37 @@ export const WorkspaceTopBar: React.FC = () => {
             </span>
           </nav>
 
-          {/* Branch Pill 'main' (disabled, tooltip) */}
-          <Tooltip content="Only the default branch is indexed" side="bottom">
-            <div
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-line bg-raised/60 text-subtle font-mono text-[11px] cursor-not-allowed select-none"
-              aria-disabled="true"
-              aria-label="Default branch: main (only default branch indexed)"
-            >
-              <GitBranch className="w-3 h-3 text-subtle" />
-              <span>main</span>
-            </div>
-          </Tooltip>
+          <div className="hidden shrink-0 items-center gap-2 lg:flex">
+            {/* Branch Pill 'main' (disabled, tooltip) */}
+            <Tooltip content="Only the default branch is indexed" side="bottom">
+              <div
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-line bg-raised/60 text-subtle font-mono text-[11px] cursor-not-allowed select-none"
+                aria-disabled="true"
+                aria-label={`Default branch ${selectedRepo?.branch || 'main'}`}
+              >
+                <GitBranch className="w-3 h-3 text-subtle" />
+                <span>{selectedRepo?.branch || 'main'}</span>
+              </div>
+            </Tooltip>
 
-          {/* Status Dot + 'Ready' */}
-          <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted pl-1">
-            <StatusDot status="ready" />
-            <span className="hidden sm:inline">Ready</span>
+            {/* Status Dot + 'Ready' */}
+            <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted pl-1">
+              <StatusDot status={selectedRepo?.status.state === 'ready' ? 'ready' : 'idle'} />
+              <span className="hidden sm:inline">{selectedRepo?.status.state === 'ready' ? 'Indexed' : 'Workspace'}</span>
+            </div>
           </div>
         </div>
 
         {/* Center Section: View Tabs (Code | Graph | Impact | PR Review) */}
-        <div className="flex items-center h-full">
-          <div role="tablist" className="flex items-center space-x-1 h-full">
+        <div className="order-last flex h-8 w-full items-center md:order-none md:h-full md:w-auto">
+          <div role="tablist" className="flex h-full w-full items-center justify-between gap-1 md:w-auto">
             {/* Code View Tab */}
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'code'}
               onClick={() => handleTabClick('code')}
-              className={`relative h-full flex items-center px-3.5 text-xs font-medium transition-colors cursor-pointer ${activeTab === 'code' ? 'text-text' : 'text-muted hover:text-text'
+              className={`relative h-full flex items-center px-2 text-xs font-medium md:px-3.5 transition-colors cursor-pointer ${activeTab === 'code' ? 'text-text' : 'text-muted hover:text-text'
                 }`}
             >
               <span>Code</span>
@@ -165,7 +196,7 @@ export const WorkspaceTopBar: React.FC = () => {
               role="tab"
               aria-selected={activeTab === 'graph'}
               onClick={() => handleTabClick('graph')}
-              className={`relative h-full flex items-center px-3.5 text-xs font-medium transition-colors cursor-pointer ${activeTab === 'graph' ? 'text-text' : 'text-muted hover:text-text'
+              className={`relative h-full flex items-center px-2 text-xs font-medium md:px-3.5 transition-colors cursor-pointer ${activeTab === 'graph' ? 'text-text' : 'text-muted hover:text-text'
                 }`}
             >
               <span>Graph</span>
@@ -183,7 +214,7 @@ export const WorkspaceTopBar: React.FC = () => {
               role="tab"
               aria-selected={activeTab === 'impact'}
               onClick={() => handleTabClick('impact')}
-              className={`relative h-full flex items-center px-3.5 text-xs font-medium transition-colors cursor-pointer ${activeTab === 'impact' ? 'text-text' : 'text-muted hover:text-text'
+              className={`relative h-full flex items-center px-2 text-xs font-medium md:px-3.5 transition-colors cursor-pointer ${activeTab === 'impact' ? 'text-text' : 'text-muted hover:text-text'
                 }`}
             >
               <span>Impact</span>
@@ -195,42 +226,44 @@ export const WorkspaceTopBar: React.FC = () => {
               )}
             </button>
 
-            {/* PR Review Tab (disabled, tooltip 'Coming soon') */}
-            <Tooltip content="Coming soon" side="bottom">
-              <button
-                type="button"
-                role="tab"
-                aria-disabled="true"
-                disabled
-                className="h-full flex items-center px-3.5 text-xs font-medium text-subtle/50 cursor-not-allowed select-none"
-              >
-                <span>PR Review</span>
-              </button>
-            </Tooltip>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'pulls'}
+              onClick={() => handleTabClick('pulls')}
+              className={`relative h-full whitespace-nowrap px-2 text-xs font-medium md:px-3.5 transition-colors ${activeTab === 'pulls' ? 'text-text' : 'text-muted hover:text-text'}`}
+            >
+              PR Review
+              {activeTab === 'pulls' && (
+                <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-t-sm bg-white" aria-hidden="true" />
+              )}
+            </button>
           </div>
         </div>
 
         {/* Right Section: Search Button (Cmd+K), AI Toggle, Avatar Menu */}
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 md:ml-2">
           {/* Search Button showing Cmd+K hint */}
-          <Tooltip content="Search symbols and files (⌘K)" side="bottom">
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              className="flex items-center gap-2 px-2.5 py-1 rounded bg-raised hover:bg-raised/80 border border-line hover:border-line-strong text-muted hover:text-text transition-colors cursor-pointer"
-              aria-label="Search symbols and files (⌘K)"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span className="hidden md:inline text-xs">Search...</span>
-              <KbdHint>⌘K</KbdHint>
-            </button>
-          </Tooltip>
+          <div className="contents">
+            <Tooltip content="Search symbols and files (⌘K)" side="bottom">
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="flex items-center gap-2 px-2.5 py-1 rounded bg-raised hover:bg-raised/80 border border-line hover:border-line-strong text-muted hover:text-text transition-colors cursor-pointer"
+                aria-label="Search symbols and files (⌘K)"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span className="hidden md:inline text-xs">Search...</span>
+                <span className="hidden sm:inline"><KbdHint>⌘K</KbdHint></span>
+              </button>
+            </Tooltip>
+          </div>
 
           {/* AI Toggle Button */}
-          <Tooltip content="Toggle AI Assistant Panel" side="bottom">
+          {activeTab !== 'pulls' && <Tooltip content="Toggle AI Assistant Panel" side="bottom">
             <button
               type="button"
-              onClick={toggleRightPanel}
+              onClick={() => window.matchMedia('(max-width: 767px)').matches ? navigate(`/w/${repoSlug}/assistant`) : toggleRightPanel()}
               className={`flex items-center justify-center w-7 h-7 rounded border transition-colors cursor-pointer ${panelStates.rightOpen
                 ? 'bg-raised border-line-strong text-green-bright'
                 : 'bg-transparent border-line hover:border-line-strong text-muted hover:text-text'
@@ -240,7 +273,7 @@ export const WorkspaceTopBar: React.FC = () => {
             >
               <Sparkles className="w-3.5 h-3.5" />
             </button>
-          </Tooltip>
+          </Tooltip>}
 
           {/* Avatar Menu with 'Disconnect GitHub' */}
           <div ref={avatarMenuRef} className="relative">
@@ -252,14 +285,9 @@ export const WorkspaceTopBar: React.FC = () => {
                 aria-label="User account menu"
                 aria-expanded={avatarMenuOpen}
               >
-                <img
-                  src={
-                    user?.avatar_url ||
-                    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=64&h=64&fit=crop&crop=faces'
-                  }
-                  alt={user?.name || 'User avatar'}
-                  className="w-5 h-5 rounded-full object-cover"
-                />
+                {user?.avatar_url ? (
+                  <img src={user.avatar_url} alt={user.name} className="w-5 h-5 rounded-full object-cover" />
+                ) : <CircleUserRound className="w-5 h-5 text-muted" aria-hidden="true" />}
                 <ChevronDown className="w-2.5 h-2.5 text-subtle mr-0.5" />
               </button>
             </Tooltip>
@@ -269,21 +297,23 @@ export const WorkspaceTopBar: React.FC = () => {
               <div className="absolute right-0 top-full mt-1.5 w-48 bg-surface border border-line-strong rounded-md shadow-2xl p-1 z-50 animate-in fade-in zoom-in-95 duration-100">
                 <div className="px-2.5 py-2 border-b border-line mb-1">
                   <div className="font-medium text-text text-xs truncate">
-                    {user?.name || 'roshini Reddy'}
+                    {user?.name || 'GitHub guest'}
                   </div>
                   <div className="text-subtle text-[10px] font-mono truncate">
-                    @{user?.username || 'roshinireddy'}
+                    {user ? `@${user.username}` : 'Public repository access'}
                   </div>
                 </div>
 
                 <button
                   type="button"
-                  onClick={handleDisconnect}
+                  onClick={() => void handleDisconnect()}
+                  disabled={signingOut}
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-raised text-danger transition-colors cursor-pointer text-xs"
                 >
                   <LogOut className="w-3.5 h-3.5 text-danger" />
-                  <span>Disconnect GitHub</span>
+                  <span>{signingOut ? 'Signing out…' : user ? 'Disconnect GitHub' : 'Connect GitHub'}</span>
                 </button>
+                {signOutError && <p role="alert" className="px-2.5 py-1.5 text-danger">{signOutError}</p>}
               </div>
             )}
           </div>
@@ -291,10 +321,7 @@ export const WorkspaceTopBar: React.FC = () => {
       </header>
 
       {/* Global Cmd+K Search Dialog */}
-      <SearchCommandDialog
-        isOpen={searchOpen}
-        onClose={() => setSearchOpen(false)}
-      />
+      {searchOpen && <SearchCommandDialog isOpen onClose={() => setSearchOpen(false)} />}
     </>
   );
 };
