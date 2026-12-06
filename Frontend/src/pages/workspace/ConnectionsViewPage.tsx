@@ -23,7 +23,6 @@ import { Button } from '../../components/ui/Button';
 import { EvidenceCard } from '../../components/ui/EvidenceCard';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { ErrorState } from '../../components/ui/ErrorState';
-import { MOCK_SYMBOLS, MOCK_FILES, MOCK_EDGES } from '../../mocks/repo';
 
 export const ConnectionsViewPage: React.FC = () => {
   const { repoId: rawRepoId = 'my-store' } = useParams();
@@ -63,20 +62,12 @@ export const ConnectionsViewPage: React.FC = () => {
   const [sourceSearch, setSourceSearch] = useState('');
   const [targetSearch, setTargetSearch] = useState('');
 
-  // Available options
+  // Available options (derived from getGraph symbol nodes, including demo mode via client)
   const symbolOptions = useMemo(() => {
-    if (isDemo) {
-      return MOCK_SYMBOLS.map(s => ({
-        id: s.id,
-        label: s.label,
-        file: s.file,
-        kind: s.kind,
-      }));
-    }
     return graphData.nodes
-      .filter(n => n.kind !== 'file')
+      .filter(n => n.kind !== 'file' || graphData.nodes.every(x => x.kind === 'file'))
       .map(n => ({
-        id: n.label || n.id,
+        id: isDemo ? n.id : n.label || n.id,
         label: n.label,
         file: n.file || '',
         kind: n.kind,
@@ -125,31 +116,34 @@ export const ConnectionsViewPage: React.FC = () => {
 
   // Sync with searchParams or initial load
   useEffect(() => {
-    if (querySource && queryTarget) {
-      setSource(querySource);
-      setTarget(queryTarget);
-      handleTrace(querySource, queryTarget);
-    } else if (isDemo) {
-      const s = querySource || 'place_order';
-      const t = queryTarget || 'validate_amount';
-      setSource(s);
-      setTarget(t);
-      handleTrace(s, t);
-    } else if (graphData.edges.length > 0) {
-      const firstEdge = graphData.edges.find(e => e.kind === 'calls' || e.kind === 'imports') || graphData.edges[0];
-      const s = querySource || firstEdge.source.split(':').pop() || firstEdge.source;
-      const t = queryTarget || firstEdge.target.split(':').pop() || firstEdge.target;
-      setSource(s);
-      setTarget(t);
-      handleTrace(s, t);
-    } else if (graphData.nodes.length >= 2) {
-      const s = querySource || graphData.nodes[0].label || graphData.nodes[0].id;
-      const t = queryTarget || graphData.nodes[1].label || graphData.nodes[1].id;
-      setSource(s);
-      setTarget(t);
-      handleTrace(s, t);
-    }
-  }, [querySource, queryTarget, isDemo, graphData.edges, graphData.nodes]);
+    const timer = setTimeout(() => {
+      if (querySource && queryTarget) {
+        setSource(querySource);
+        setTarget(queryTarget);
+        handleTrace(querySource, queryTarget);
+      } else if (isDemo) {
+        const s = querySource || 'place_order';
+        const t = queryTarget || 'validate_amount';
+        setSource(s);
+        setTarget(t);
+        handleTrace(s, t);
+      } else if (graphData.edges.length > 0) {
+        const firstEdge = graphData.edges.find(e => e.kind === 'calls' || e.kind === 'imports') || graphData.edges[0];
+        const s = querySource || firstEdge.source.split(':').pop() || firstEdge.source;
+        const t = queryTarget || firstEdge.target.split(':').pop() || firstEdge.target;
+        setSource(s);
+        setTarget(t);
+        handleTrace(s, t);
+      } else if (graphData.nodes.length >= 2) {
+        const s = querySource || graphData.nodes[0].label || graphData.nodes[0].id;
+        const t = queryTarget || graphData.nodes[1].label || graphData.nodes[1].id;
+        setSource(s);
+        setTarget(t);
+        handleTrace(s, t);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [querySource, queryTarget, isDemo, graphData.edges, graphData.nodes, handleTrace]);
 
   // Swap source and target
   const handleSwap = () => {
@@ -175,16 +169,15 @@ export const ConnectionsViewPage: React.FC = () => {
     return connection.paths[activePathIndex] || connection.paths[0];
   }, [connection, activePathIndex]);
 
-  // Helper to find node in real graph or mock
+  // Helper to find node in graph data
   const findNode = useCallback((id: string) => {
-    if (isDemo) return MOCK_SYMBOLS.find(s => s.id === id);
     return graphData.nodes.find(n => n.id === id || n.label === id || n.id.endsWith(`:${id}`));
-  }, [isDemo, graphData.nodes]);
+  }, [graphData.nodes]);
 
   // Active path edges with details
   const activeEdges = useMemo(() => {
     if (!activePath) return [];
-    const pool = isDemo ? MOCK_EDGES : graphData.edges;
+    const pool = [...(connection?.edges || []), ...graphData.edges];
     const result: GraphEdge[] = [];
     for (let i = 0; i < activePath.length - 1; i++) {
       const u = activePath[i];
@@ -202,13 +195,13 @@ export const ConnectionsViewPage: React.FC = () => {
           source: u,
           target: v,
           kind: 'calls',
-          line: 1,
+          line: 0,
           resolved: true,
         });
       }
     }
     return result;
-  }, [activePath, isDemo, graphData.edges]);
+  }, [activePath, connection?.edges, graphData.edges]);
 
   // Check if any heuristic call along the path
   const hasHeuristic = useMemo(() => {
@@ -227,22 +220,22 @@ export const ConnectionsViewPage: React.FC = () => {
       const srcSym = findNode(srcNode);
       const tgtSym = findNode(tgtNode);
 
-      const srcFile = srcSym ? (srcSym.file?.split('/').pop() || 'file') : 'file';
-      const tgtFile = tgtSym ? (tgtSym.file?.split('/').pop() || 'file') : 'file';
+      const srcFile = srcSym?.file ? srcSym.file.split('/').pop() || 'file' : 'module';
+      const tgtFile = tgtSym?.file ? tgtSym.file.split('/').pop() || 'file' : 'module';
       const kind = edge?.kind || 'calls';
       const line = edge?.line ? `at line ${edge.line}` : '';
 
       if (i === 0) {
         parts.push(
-          `${srcNode} (${srcFile}) initiates the workflow by ${kind} ${tgtNode} (${tgtFile}) ${line}.`
+          `${srcNode} (${srcFile}) connects via ${kind} to ${tgtNode} (${tgtFile}) ${line}.`
         );
       } else if (i === activePath.length - 2) {
         parts.push(
-          `Finally, ${srcNode} passes control to ${tgtNode} in ${tgtFile} ${line} to finalize the operation.`
+          `Finally, ${srcNode} reaches ${tgtNode} in ${tgtFile} ${line}.`
         );
       } else {
         parts.push(
-          `Then ${srcNode} delegates downstream execution to ${tgtNode} (${tgtFile}) ${line}.`
+          `Then ${srcNode} connects via ${kind} to ${tgtNode} (${tgtFile}) ${line}.`
         );
       }
     }
@@ -261,30 +254,22 @@ export const ConnectionsViewPage: React.FC = () => {
       const srcSym = findNode(srcNode);
 
       const filePath = srcSym?.file || '';
-      const fileObj = MOCK_FILES.find(f => f.path === filePath);
       const focusLine = edge?.line || srcSym?.start_line || 1;
-
-      let snippet = srcSym?.signature || `${srcNode}(...) -> calls ${tgtNode}(...)`;
-      let startLine = focusLine;
-      let endLine = focusLine;
-
-      if (fileObj) {
-        const lines = fileObj.content.split('\n');
-        startLine = Math.max(1, focusLine - 1);
-        endLine = Math.min(lines.length, focusLine + 3);
-        snippet = lines.slice(startLine - 1, endLine).join('\n');
-      }
+      const snippet =
+        srcSym?.signature ||
+        srcSym?.description ||
+        `${srcNode} -> ${edge?.kind || 'calls'} -> ${tgtNode}`;
 
       list.push({
         id: `cit-${srcNode}-${tgtNode}-${i}`,
         file_path: filePath,
-        start_line: startLine,
-        end_line: endLine,
-        symbol: srcNode,
+        start_line: focusLine,
+        end_line: srcSym?.end_line || focusLine,
+        symbol: srcSym?.label || srcNode,
         snippet,
         sources: [
-          `Hop ${i + 1}: ${edge?.kind || 'calls'} at line ${focusLine}`,
-          edge?.resolved ? 'AST Verified' : 'Dynamic Heuristic',
+          `Hop ${i + 1}: ${edge?.kind || 'calls'}${focusLine ? ` at line ${focusLine}` : ''}`,
+          edge?.resolved ? 'AST Verified' : 'Unresolved / Heuristic',
         ],
       });
     }
@@ -509,17 +494,19 @@ export const ConnectionsViewPage: React.FC = () => {
                   >
                     Swap direction
                   </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setSource('place_order');
-                      setTarget('validate_amount');
-                      handleTrace('place_order', 'validate_amount');
-                    }}
-                  >
-                    Try place_order → validate_amount
-                  </Button>
+                  {isDemo && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setSource('place_order');
+                        setTarget('validate_amount');
+                        handleTrace('place_order', 'validate_amount');
+                      }}
+                    >
+                      Try place_order → validate_amount
+                    </Button>
+                  )}
                 </div>
               </div>
             )}

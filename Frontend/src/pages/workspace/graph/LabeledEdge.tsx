@@ -1,44 +1,34 @@
-import React from 'react';
+import React, { memo } from 'react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  getSmoothStepPath,
+  getBezierPath,
   type EdgeProps,
 } from '@xyflow/react';
+import type { EdgeKind } from '../../../types/api';
+import { RELATIONSHIP_STYLE_META, UNRESOLVED_EDGE_STYLE } from './graphTheme';
 
-/**
- * Data fields expected in the edge `data` object.
- * All optional — falls back to sensible defaults.
- */
 export interface LabeledEdgeData extends Record<string, unknown> {
-  primaryKind?: string;
+  primaryKind?: EdgeKind | string;
   calls?: number;
   imports?: number;
   inherits?: number;
+  defines?: number;
+  contains?: number;
+  has_chunk?: number;
+  totalCount?: number;
   unresolved?: number;
+  resolved?: boolean;
+  line?: number;
   summary?: string;
   sourceName?: string;
   targetName?: string;
-  /** Set true when the edge is being hovered (controlled by parent) */
   isHovered?: boolean;
-  /** Set true when either endpoint node is selected */
   isSelected?: boolean;
+  isDimmed?: boolean;
 }
 
-// Color tokens matching GraphViewPage's EDGE_COLORS palette
-const KIND_COLORS: Record<string, { bg: string; text: string; border: string }> = {
-  calls:     { bg: 'rgba(34,211,238,0.12)', text: '#67e8f9', border: 'rgba(34,211,238,0.35)' },
-  imports:   { bg: 'rgba(129,140,248,0.12)', text: '#a5b4fc', border: 'rgba(129,140,248,0.35)' },
-  inherits:  { bg: 'rgba(245,158,11,0.12)', text: '#fcd34d', border: 'rgba(245,158,11,0.35)' },
-  defines:   { bg: 'rgba(52,211,153,0.12)', text: '#6ee7b7', border: 'rgba(52,211,153,0.35)' },
-  unresolved:{ bg: 'rgba(75,85,99,0.12)',  text: '#9ca3af', border: 'rgba(75,85,99,0.35)'   },
-};
-
-function getKindColors(kind: string) {
-  return KIND_COLORS[kind] ?? KIND_COLORS['unresolved'];
-}
-
-export const LabeledEdge: React.FC<EdgeProps> = ({
+const LabeledEdgeInner: React.FC<EdgeProps> = ({
   id,
   sourceX,
   sourceY,
@@ -51,51 +41,53 @@ export const LabeledEdge: React.FC<EdgeProps> = ({
   data,
 }) => {
   const d = (data ?? {}) as LabeledEdgeData;
-  const kind = d.primaryKind || 'dependency';
-  const label = kind.toUpperCase();
-  const showLabel = Boolean(d.isHovered || d.isSelected);
+  const rawKind = (d.primaryKind || 'calls') as EdgeKind;
+  const styleMeta = RELATIONSHIP_STYLE_META[rawKind] || RELATIONSHIP_STYLE_META.calls;
 
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
+  const isSelectedOrHovered = Boolean(d.isHovered || d.isSelected);
+  const countSuffix = (d.totalCount ?? 1) > 1 ? ` (${d.totalCount})` : '';
+  const label = `${styleMeta.label}${countSuffix}`;
+
+  const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
     sourcePosition,
     targetX,
     targetY,
     targetPosition,
-    borderRadius: 12,
-    offset: 20,
+    curvature: 0.24,
   });
 
-  const colors = getKindColors(kind);
+  const isUnresolved = d.resolved === false || (d.unresolved ?? 0) > 0;
 
   return (
     <>
-      <BaseEdge id={id} path={edgePath} style={style} markerEnd={markerEnd} />
+      <BaseEdge
+        id={id}
+        path={edgePath}
+        style={style}
+        markerEnd={markerEnd}
+      />
 
-      {showLabel && (
+      {isSelectedOrHovered && (
         <EdgeLabelRenderer>
           <div
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: 'none',
-              zIndex: 10,
-              background: d.isHovered
-                ? 'rgba(8,13,20,0.96)'
-                : 'rgba(15,23,42,0.88)',
-              border: `1px solid ${colors.border}`,
-              borderRadius: 6,
-              padding: '2px 7px',
+              zIndex: d.isHovered ? 30 : 20,
+              background: isUnresolved ? 'rgba(23, 18, 14, 0.96)' : styleMeta.labelBg,
+              border: `1px ${isUnresolved ? 'dashed' : 'solid'} ${
+                isUnresolved ? UNRESOLVED_EDGE_STYLE.labelBorder : styleMeta.labelBorder
+              }`,
+              borderRadius: 4,
+              padding: '2px 6px',
               fontSize: 10,
-              fontFamily: 'ui-monospace, "Cascadia Code", Consolas, monospace',
-              fontWeight: 700,
-              letterSpacing: '0.06em',
-              color: colors.text,
-              backdropFilter: 'blur(6px)',
-              boxShadow: d.isHovered
-                ? `0 0 0 1px ${colors.border}, 0 4px 12px rgba(0,0,0,0.5)`
-                : `0 1px 4px rgba(0,0,0,0.35)`,
-              transition: 'box-shadow 120ms ease, opacity 120ms ease',
+              fontFamily: '"Geist Mono Variable", "Geist Mono", monospace',
+              fontWeight: 600,
+              letterSpacing: '0.04em',
+              color: isUnresolved ? UNRESOLVED_EDGE_STYLE.labelText : styleMeta.labelText,
               whiteSpace: 'nowrap',
               userSelect: 'none',
             }}
@@ -108,4 +100,5 @@ export const LabeledEdge: React.FC<EdgeProps> = ({
   );
 };
 
+export const LabeledEdge = memo(LabeledEdgeInner);
 export default LabeledEdge;

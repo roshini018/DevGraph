@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Play,
@@ -19,7 +19,6 @@ import { ImpactFindingsTab } from './impact/ImpactFindingsTab';
 import { ImpactChecksTab } from './impact/ImpactChecksTab';
 import type { EnrichedFinding, TestCaseItem, ImpactStateData } from './impact/types';
 import type { GraphNode, GraphEdge } from '../../types/api';
-import { MOCK_SYMBOLS, MOCK_EDGES } from '../../mocks/repo';
 
 export const ImpactViewPage: React.FC = () => {
   const { repoId: rawRepoId = 'my-store' } = useParams();
@@ -40,14 +39,33 @@ export const ImpactViewPage: React.FC = () => {
   const isDemo = !repoId || repoId === 'my-store' || repoId === 'repo-1' || repoId === 'default';
 
   const [graphData, setGraphData] = useState<{ nodes: GraphNode[]; edges: GraphEdge[] }>({ nodes: [], edges: [] });
+  const [graphLoaded, setGraphLoaded] = useState(false);
+
+  // States: 'not_started' | 'analyzing' | 'ready' | 'failed'
+  const [state, setState] = useState<'not_started' | 'analyzing' | 'ready' | 'failed'>('analyzing');
+  const [error, setError] = useState<string | null>(null);
+  const [analysisData, setAnalysisData] = useState<ImpactStateData | null>(null);
 
   useEffect(() => {
     let isMounted = true;
-    getGraph(repoId, 'symbol').then(res => {
-      if (isMounted) setGraphData(res);
-    }).catch(() => {});
+    getGraph(repoId, 'symbol')
+      .then(res => {
+        if (!isMounted) return;
+        setGraphData(res);
+        setGraphLoaded(true);
+        if (!isDemo && res.nodes.length === 0) {
+          setState('not_started');
+        }
+      })
+      .catch((err: unknown) => {
+        if (!isMounted) return;
+        setGraphLoaded(true);
+        const msg = err instanceof Error ? err.message : 'Failed to load repository symbols';
+        setError(msg);
+        setState('failed');
+      });
     return () => { isMounted = false; };
-  }, [repoId]);
+  }, [repoId, isDemo]);
 
   // Targets state: default to first real symbol if not demo and none set
   const initialTargets = useMemo(() => {
@@ -66,11 +84,6 @@ export const ImpactViewPage: React.FC = () => {
   const [changeDescription, setChangeDescription] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'graph' | 'findings' | 'checks'>('graph');
   const [selectedFindingNode, setSelectedFindingNode] = useState<string | null>(null);
-
-  // States: 'not_started' | 'analyzing' | 'ready' | 'failed'
-  const [state, setState] = useState<'not_started' | 'analyzing' | 'ready' | 'failed'>('analyzing');
-  const [error, setError] = useState<string | null>(null);
-  const [analysisData, setAnalysisData] = useState<ImpactStateData | null>(null);
 
   // Quick picks
   const quickPicks = useMemo(() => {
@@ -95,10 +108,8 @@ export const ImpactViewPage: React.FC = () => {
     return picks;
   }, [isDemo, graphData.nodes]);
 
-  // Target options for combobox
+  // Target options for combobox (derived from graph nodes returned by API/client)
   const targetOptions: TargetOption[] = useMemo(() => {
-    if (isDemo) return [];
-
     const fileMap = new Map<string, TargetOption>();
     const funcMap = new Map<string, TargetOption>();
     const classMap = new Map<string, TargetOption>();
@@ -116,17 +127,17 @@ export const ImpactViewPage: React.FC = () => {
           funcMap.set(id, {
             id,
             label: n.label || id,
-            sublabel: `${n.file || ''}:${n.start_line || 1}`,
+            sublabel: `${n.file || ''}${n.start_line ? `:${n.start_line}` : ''}`,
             group: 'Functions',
           });
         }
-      } else if (n.kind === 'class') {
+      } else if (n.kind === 'class' || n.kind === 'interface') {
         const id = n.label || n.id;
         if (!classMap.has(id)) {
           classMap.set(id, {
             id,
             label: n.label || id,
-            sublabel: `${n.file || ''}:${n.start_line || 1}`,
+            sublabel: `${n.file || ''}${n.start_line ? `:${n.start_line}` : ''}`,
             group: 'Classes',
           });
         }
@@ -138,7 +149,7 @@ export const ImpactViewPage: React.FC = () => {
       ...Array.from(funcMap.values()),
       ...Array.from(classMap.values()),
     ];
-  }, [isDemo, graphData.nodes]);
+  }, [graphData.nodes]);
 
   // Run impact analysis
   const runAnalysis = useCallback(
@@ -157,13 +168,13 @@ export const ImpactViewPage: React.FC = () => {
 
         // Target set for filtering
         const targetSet = new Set(targetsToAnalyze);
-        const edgePool = isDemo ? MOCK_EDGES : graphData.edges;
+        const edgePool = graphData.edges;
 
         // Build enriched findings
         const findings: EnrichedFinding[] = res.impacted_nodes.map(node => {
-          const sym = isDemo
-            ? MOCK_SYMBOLS.find(s => s.id === node.node_id)
-            : graphData.nodes.find(n => n.id === node.node_id || n.label === node.node_id || n.id.endsWith(`:${node.node_id}`));
+          const sym = graphData.nodes.find(
+            n => n.id === node.node_id || n.label === node.node_id || n.id.endsWith(`:${node.node_id}`)
+          );
           const edge = edgePool.find(
             e =>
               (e.source === node.node_id || e.source.endsWith(`:${node.node_id}`)) &&
@@ -176,37 +187,28 @@ export const ImpactViewPage: React.FC = () => {
             node.node_id.includes('test');
           const hasUnresolved = edge?.resolved === false;
 
-          let whyAffected = '';
-          if (isTest) {
-            whyAffected =
-              'Integration test verifying caller contracts. Changes to argument signatures or return types will cause test assertion failures.';
-          } else if (node.distance === 1) {
-            whyAffected = `Directly calls ${
-              edge?.target || targetsToAnalyze[0]
-            }. Modifying function parameters, exceptions, or validation thresholds immediately breaks this call site.`;
-          } else {
-            whyAffected = `Transitive dependent (${node.distance} hops away). Data flow propagating through ${node.path
-              .slice(1, -1)
-              .join(' → ')} may encounter unexpected schema variations.`;
-          }
+          const whyAffected = isTest
+            ? 'Test coverage touching affected target contracts.'
+            : node.distance === 1
+            ? `Directly references ${edge?.target || targetsToAnalyze[0]} at hop 1.`
+            : `Transitive dependent (${node.distance} hops via ${
+                node.path.slice(1, -1).join(' → ') || targetsToAnalyze[0]
+              }).`;
 
-          // Extract code snippet from file or symbol signature/docstring
+          // Extract real code snippet from symbol signature/docstring when available
           let snippet = '';
           if (sym?.signature) {
             snippet = sym.signature;
-            if (sym.docstring) snippet += `\n    """${sym.docstring.slice(0, 100)}..."""`;
+            if (sym.docstring) snippet += `\n${sym.docstring.slice(0, 120)}`;
           } else if (sym?.description) {
             snippet = sym.description;
-          } else if (sym?.file) {
-            const symName = sym?.label || node.node_id.split(':').pop() || 'symbol';
-            snippet = `# ${sym.kind || 'Component'} defined in ${sym.file}\n# Blast radius dependent of ${targetsToAnalyze.join(', ')}\n${sym.kind || 'def'} ${symName}`;
           }
 
-          const resolvedFile = sym?.file || (node.node_id.includes(':') ? node.node_id.split(':')[1] : 'unknown');
+          const resolvedFile = sym?.file || (node.node_id.includes(':') ? node.node_id.split(':')[1] : '');
           const resolvedSymbol = sym?.label || node.node_id.split(':').pop() || node.node_id;
           const relationshipText = edge
-            ? `${edge.kind} ${edge.target} at line ${edge.line || sym?.start_line || 1}`
-            : `calls ${targetsToAnalyze[0] || 'target'} (blast radius hop ${node.distance})`;
+            ? `${edge.kind} ${edge.target}${edge.line ? ` at line ${edge.line}` : ''}`
+            : `depends on ${targetsToAnalyze[0] || 'target'} (hop ${node.distance})`;
 
           return {
             id: node.node_id,
@@ -331,42 +333,57 @@ export const ImpactViewPage: React.FC = () => {
         setState('ready');
       } catch (err: unknown) {
         const msg =
-          err && typeof err === 'object' && 'error' in err
+          err instanceof Error
+            ? err.message
+            : err && typeof err === 'object' && 'error' in err
             ? (err as { error: { message: string } }).error.message
             : 'Impact analysis computation failed';
         setError(msg);
         setState('failed');
       }
     },
-    [repoId, setImpactTargets, isDemo, graphData]
+    [repoId, setImpactTargets, graphData]
   );
 
-  // Auto-run on mount or if queryTarget/graphData changes
+  const targetsRef = useRef(targets);
+  const depthRef = useRef(depth);
   useEffect(() => {
-    if (queryTarget && !targets.includes(queryTarget)) {
-      setTargets([queryTarget]);
-      runAnalysis([queryTarget], depth);
-    } else if (!isDemo && graphData.nodes.length > 0) {
-      const isCurrentTargetValid = targets.length > 0 && targets.some(t =>
-        graphData.nodes.some(n => n.label === t || n.id === t || n.id.endsWith(`:${t}`) || n.file === t)
-      );
-      if (!isCurrentTargetValid) {
-        const firstSym =
-          graphData.nodes.find(n => n.kind === 'class') ||
-          graphData.nodes.find(n => n.kind === 'function' || n.kind === 'method') ||
-          graphData.nodes[0];
-        const targetId = firstSym ? (firstSym.label || firstSym.id) : '';
-        if (targetId) {
-          setTargets([targetId]);
-          runAnalysis([targetId], depth);
+    targetsRef.current = targets;
+    depthRef.current = depth;
+  }, [targets, depth]);
+
+  // Auto-run on initial symbol load or if queryTarget changes
+  useEffect(() => {
+    if (!graphLoaded && !queryTarget && !isDemo) return;
+    const timer = setTimeout(() => {
+      const currentTargets = targetsRef.current;
+      const currentDepth = depthRef.current;
+      if (queryTarget && !currentTargets.includes(queryTarget)) {
+        setTargets([queryTarget]);
+        runAnalysis([queryTarget], currentDepth);
+      } else if (!isDemo && graphData.nodes.length > 0) {
+        const isCurrentTargetValid = currentTargets.length > 0 && currentTargets.some(t =>
+          graphData.nodes.some(n => n.label === t || n.id === t || n.id.endsWith(`:${t}`) || n.file === t)
+        );
+        if (!isCurrentTargetValid) {
+          const firstSym =
+            graphData.nodes.find(n => n.kind === 'class') ||
+            graphData.nodes.find(n => n.kind === 'function' || n.kind === 'method') ||
+            graphData.nodes[0];
+          const targetId = firstSym ? (firstSym.label || firstSym.id) : '';
+          if (targetId) {
+            setTargets([targetId]);
+            runAnalysis([targetId], currentDepth);
+          }
+        } else if (currentTargets.length > 0) {
+          runAnalysis(currentTargets, currentDepth);
         }
-      } else if (targets.length > 0) {
-        runAnalysis(targets, depth);
+      } else if (isDemo && currentTargets.length > 0) {
+        runAnalysis(currentTargets, currentDepth);
       }
-    } else if (targets.length > 0) {
-      runAnalysis(targets, depth);
-    }
-  }, [queryTarget, graphData.nodes.length, isDemo, runAnalysis]);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [queryTarget, graphLoaded, graphData.nodes, isDemo, runAnalysis]);
 
   // Handle Quick Pick click
   const handleQuickPick = (pickId: string) => {
@@ -437,7 +454,7 @@ export const ImpactViewPage: React.FC = () => {
                   setTargets(newTargets);
                 }
               }}
-              options={isDemo ? undefined : targetOptions}
+              options={targetOptions}
             />
           </div>
 
@@ -548,6 +565,26 @@ export const ImpactViewPage: React.FC = () => {
           </div>
         )}
 
+        {/* Empty / not indexed state */}
+        {state === 'not_started' && (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+            <Network className="w-8 h-8 text-subtle" />
+            <div className="space-y-1 max-w-md">
+              <h3 className="text-sm font-semibold text-text">No symbols indexed yet</h3>
+              <p className="text-xs text-muted">
+                Index the repository in the Graph view first to analyze symbol blast radius.
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate(`/w/${encodeURIComponent(repoId)}/graph`)}
+            >
+              Open Graph view
+            </Button>
+          </div>
+        )}
+
         {/* Failed state with Retry */}
         {state === 'failed' && (
           <div className="p-6 max-w-2xl mx-auto w-full">
@@ -645,6 +682,8 @@ export const ImpactViewPage: React.FC = () => {
                 <ImpactGraphCanvas
                   targets={analysisData.targets}
                   findings={analysisData.findings}
+                  graphNodes={graphData.nodes}
+                  graphEdges={graphData.edges}
                   onSelectNode={handleSelectNode}
                 />
               )}
