@@ -8,6 +8,7 @@ from typing import Any
 from rank_bm25 import BM25Okapi
 
 from app.models import CodeChunk
+from app.repo_id import normalize_repo_id
 
 logger = logging.getLogger(__name__)
 
@@ -51,17 +52,17 @@ def tokenize_code(text: str) -> list[str]:
 
 
 def _get_cache_path(repo_id: str) -> Path:
-    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", repo_id.strip().lower())
+    clean_repo_id = normalize_repo_id(repo_id)
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", clean_repo_id)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     return DATA_DIR / f"bm25_{safe_name}.json"
 
 
 def build_bm25_index(repo_id: str, chunks: list[CodeChunk]) -> None:
     """Build and register BM25 index over code chunks for a repository."""
+    clean_repo_id = normalize_repo_id(repo_id)
     if not chunks:
         return
-
-    clean_repo_id = repo_id.strip().lower()
     corpus_tokens: list[list[str]] = []
     chunk_records: list[dict[str, Any]] = []
 
@@ -100,7 +101,7 @@ def build_bm25_index(repo_id: str, chunks: list[CodeChunk]) -> None:
 
 
 def _ensure_bm25_loaded(repo_id: str) -> bool:
-    clean_repo_id = repo_id.strip().lower()
+    clean_repo_id = normalize_repo_id(repo_id)
     if clean_repo_id in _BM25_REGISTRY:
         return True
 
@@ -128,7 +129,7 @@ def _ensure_bm25_loaded(repo_id: str) -> bool:
 
 def search_bm25(repo_id: str, query: str, limit: int = 10) -> list[dict[str, Any]]:
     """Execute keyword BM25 search over a repository's indexed chunks."""
-    clean_repo_id = repo_id.strip().lower()
+    clean_repo_id = normalize_repo_id(repo_id)
     if not _ensure_bm25_loaded(clean_repo_id):
         return []
 
@@ -169,7 +170,7 @@ def search_bm25(repo_id: str, query: str, limit: int = 10) -> list[dict[str, Any
 
 def clear_bm25_index(repo_id: str) -> None:
     """Clear BM25 index and cached file for a repository."""
-    clean_repo_id = repo_id.strip().lower()
+    clean_repo_id = normalize_repo_id(repo_id)
     _BM25_REGISTRY.pop(clean_repo_id, None)
     cache_file = _get_cache_path(clean_repo_id)
     if cache_file.exists():

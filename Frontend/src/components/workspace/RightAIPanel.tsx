@@ -75,9 +75,11 @@ export const RightAIPanel: React.FC = () => {
     });
 
     setLoading(true);
+    const requestRepo = useAppStore.getState().selectedRepo?.full_name;
 
     try {
       const result = await ask(prompt, repoId);
+      if (useAppStore.getState().selectedRepo?.full_name !== requestRepo) return;
       addMessage({
         sender: 'assistant',
         content: result.answer,
@@ -86,8 +88,9 @@ export const RightAIPanel: React.FC = () => {
         citations: result.citations,
       });
     } catch (err: unknown) {
+      if (useAppStore.getState().selectedRepo?.full_name !== requestRepo) return;
       setLastFailedPrompt(prompt);
-      setErrorState('Failed to query codebase index. Please check network and retry.');
+      setErrorState(err instanceof Error ? err.message : 'Failed to query codebase index. Please check network and retry.');
     } finally {
       setLoading(false);
     }
@@ -226,7 +229,7 @@ export const RightAIPanel: React.FC = () => {
                 Ask a question about this repository
               </h3>
               <p className="text-xs text-subtle max-w-xs mx-auto leading-relaxed">
-                Queries are answered using deterministic AST call hierarchies and exact code line citations.
+                Answers use indexed source and graph context. Retrieved code may be sent to the configured model provider.
               </p>
             </div>
 
@@ -282,10 +285,10 @@ export const RightAIPanel: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <CheckCircle2 className="w-4 h-4 text-green-bright shrink-0" />
                             <span className="font-semibold uppercase tracking-wider text-[11px]">
-                              Verified
+                              Indexed citations
                             </span>
                             <span className="text-[10px] text-green-bright/80 hidden sm:inline">
-                              • Grounded in AST call graph
+                              • Retrieved source context
                             </span>
                           </div>
                           {msg.latency_ms && (
@@ -299,10 +302,10 @@ export const RightAIPanel: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <AlertTriangle className="w-4 h-4 text-ember shrink-0" />
                             <span className="font-semibold uppercase tracking-wider text-[11px]">
-                              Could not verify this answer
+                              No indexed citations for this answer
                             </span>
                           </div>
-                          <span className="text-[10px] text-subtle">Unverified</span>
+                          <span className="text-[10px] text-subtle">No citations</span>
                         </div>
                       )}
                     </div>

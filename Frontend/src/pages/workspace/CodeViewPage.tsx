@@ -27,7 +27,7 @@ interface RelationInfo {
   symbol: string;
   file: string;
   line: number;
-  kind: 'calls' | 'called_by' | 'imports' | 'inherits' | 'defines';
+  kind: 'calls' | 'called_by' | 'imports' | 'inherits' | 'defines' | 'contains' | 'has_chunk';
 }
 
 interface SymbolGraphRelations {
@@ -140,9 +140,15 @@ export const CodeViewPage: React.FC = () => {
     return () => { isMounted = false; };
   }, [repoId]);
 
-  const [fileData, setFileData] = useState<FileContent | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [fileRetry, setFileRetry] = useState(0);
+  const fileRequest = JSON.stringify([repoId, activeFile, fileRetry]);
+  const [fileResult, setFileResult] = useState<{
+    request: string; data?: FileContent; error?: string;
+  } | null>(null);
+  const currentFile = fileResult?.request === fileRequest ? fileResult : null;
+  const fileData = currentFile?.data;
+  const loading = Boolean(activeFile && !currentFile);
+  const error = currentFile?.error;
 
   // Active line in editor (for left marker and active status)
   const [activeLine, setActiveLine] = useState<number>(4);
@@ -191,76 +197,41 @@ export const CodeViewPage: React.FC = () => {
     };
   }, []);
 
-  // Fetch file content when activeFile changes
+  // Ignore responses for a file the user has already left.
   useEffect(() => {
-    if (!activeFile) {
-      setFileData(null);
-      return;
-    }
+    if (!activeFile) return;
+    let current = true;
 
-    let isMounted = true;
-    setLoading(true);
-    setError(null);
+    getFile(activeFile, repoId).then(data => {
+      if (!current) return;
+      setFileResult({ request: fileRequest, data });
+      setActiveFunctionSymbol(data.symbols?.[0] ?? (isMockDemo ? 'place_order' : ''));
+    }).catch((err: unknown) => {
+      if (!current) return;
+      const message = err instanceof Error ? err.message : 'Failed to read file content.';
+      setFileResult({ request: fileRequest, error: message });
+    });
 
-    getFile(activeFile, repoId)
-      .then(f => {
-        if (isMounted) {
-          setFileData(f);
-          // Set first symbol as active function if available
-          if (f.symbols && f.symbols.length > 0) {
-            setActiveFunctionSymbol(f.symbols[0]);
-          } else if (isMockDemo) {
-            setActiveFunctionSymbol('place_order');
-          } else {
-            setActiveFunctionSymbol('');
-          }
-        }
-      })
-      .catch((err: unknown) => {
-        if (isMounted) {
-          const msg =
-            err && typeof err === 'object' && 'error' in err
-              ? (err as { error: { message: string } }).error.message
-              : err instanceof Error
-              ? err.message
-              : 'Failed to read file content';
-          setError(msg);
-        }
-      })
-      .finally(() => {
-        if (isMounted) setLoading(false);
-      });
+    return () => { current = false; };
+  }, [activeFile, fileRequest, isMockDemo, repoId]);
 
-    return () => {
-      isMounted = false;
-    };
-  }, [activeFile, repoId]);
-
-  // Handle openFile target scrolling & brief highlight
+  // Wait for the destination file before scrolling to a citation.
   useEffect(() => {
-    if (!highlightRange) return;
-
+    if (!highlightRange || !fileData) return;
     const targetLine = highlightRange.startLine;
-    setActiveLine(targetLine);
-
-    // Scroll line into view
-    setTimeout(() => {
-      const el = lineRefs.current.get(targetLine);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    }, 120);
-
-    // Fade highlight after 2.5 seconds
-    const timer = setTimeout(() => {
-      clearHighlightRange();
-    }, 2500);
-
-    return () => clearTimeout(timer);
-  }, [highlightRange, clearHighlightRange]);
+    const frame = requestAnimationFrame(() => {
+      setActiveLine(targetLine);
+      lineRefs.current.get(targetLine)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    const timer = window.setTimeout(clearHighlightRange, 2500);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [highlightRange, fileData, clearHighlightRange]);
 
   // Format Python code lines with syntax styling (no purple)
-  const renderSyntaxLine = (text: string, _lineNum?: number) => {
+  const renderSyntaxLine = (text: string) => {
     // 1. Comments
     if (text.trim().startsWith('#')) {
       return <span className="text-subtle italic">{text}</span>;
@@ -454,10 +425,8 @@ export const CodeViewPage: React.FC = () => {
         <ErrorState
           title="Could not load file"
           whatHappened={error}
-          nextStep="Select another file from the left explorer tree."
-          onRetry={() => {
-            if (activeFile) openFile(activeFile);
-          }}
+          nextStep="Retry the request or select another file."
+          onRetry={() => setFileRetry(attempt => attempt + 1)}
         />
       </div>
     );
@@ -659,7 +628,7 @@ export const CodeViewPage: React.FC = () => {
 
                   {/* Code Line Content with syntax highlighting */}
                   <div className="flex-1 py-0.5 pr-4 whitespace-pre font-mono text-text overflow-visible">
-                    {renderSyntaxLine(lineContent, lineNum)}
+                    {renderSyntaxLine(lineContent)}
                   </div>
                 </div>
               );

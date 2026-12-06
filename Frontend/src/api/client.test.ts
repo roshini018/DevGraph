@@ -8,6 +8,9 @@ import {
   logoutGithub,
   exchangeGithubCode,
   listRepos,
+  indexRepository,
+  retryIndex,
+  getIndexStatus,
   clearRegisteredPublicRepos,
   getGraph,
   getRepoStats,
@@ -93,7 +96,7 @@ describe('Public Repository Submission Flow', () => {
         default_branch: 'main',
         language: 'Python',
         state: 'pending',
-        stage: 'Repository validated. Code parsing, graph building, and vector indexing are not yet implemented.',
+        stage: 'Repository connected. Index its code from the Graph workspace.',
         progress: 0,
         files_total: 0,
         files_done: 0,
@@ -117,7 +120,7 @@ describe('Public Repository Submission Flow', () => {
       expect(repo.full_name).toBe('pallets/flask');
       expect(repo.status.state).toBe('pending');
       expect(repo.status.progress).toBe(0);
-      expect(repo.status.stage).toContain('not yet implemented');
+      expect(repo.status.stage).toContain('Index its code');
 
       // Verify POST was sent with correct endpoint and payload
       expect(fetchMock).toHaveBeenCalledWith('/api/repos/public', {
@@ -369,7 +372,7 @@ describe('Public Repository Submission Flow', () => {
       expect(myPortfolio).toBeDefined();
       expect(myPortfolio?.full_name).toBe('roshinireddy/MyPortfolio');
       expect(myPortfolio?.id).toBe('roshinireddy/MyPortfolio');
-      expect((myPortfolio as any).owner).toBe('roshinireddy');
+      expect(myPortfolio).toMatchObject({ owner: 'roshinireddy' });
       expect(myPortfolio?.full_name).not.toContain('github/');
     });
 
@@ -395,7 +398,7 @@ describe('Public Repository Submission Flow', () => {
       expect(flaskRepo).toBeDefined();
       expect(flaskRepo?.full_name).toBe('pallets/flask');
       expect(flaskRepo?.id).toBe('pallets/flask');
-      expect((flaskRepo as any).owner).toBe('pallets');
+      expect(flaskRepo).toMatchObject({ owner: 'pallets' });
     });
 
     it('tree and file-content requests use the exact same canonical identifier', async () => {
@@ -546,5 +549,103 @@ describe('Public Repository Submission Flow', () => {
       expect(stats.unresolved_edges_count).toBe(2);
       expect(stats.languages).toEqual(['Python']);
     });
+
+    it('preserves interface/import nodes and contains/has_chunk edges faithfully and rejects silent stat fabrication', async () => {
+      const mapped = mapBackendGraphToFrontend(
+        {
+          nodes: [
+            {
+              id: 'org/app:src/types.ts:interface:UserProps',
+              label: 'UserProps',
+              kind: 'interface',
+              file: 'src/types.ts',
+              language: 'TypeScript',
+              signature: 'interface UserProps {}',
+            },
+            {
+              id: 'org/app:src/main.ts:import:react',
+              label: 'react',
+              kind: 'import',
+              file: 'src/main.ts',
+              language: 'TypeScript',
+            },
+          ],
+          edges: [
+            {
+              id: 'e-contains',
+              source: 'org/app:src',
+              target: 'org/app:src/types.ts',
+              kind: 'CONTAINS',
+            },
+            {
+              id: 'e-chunk',
+              source: 'org/app:src/types.ts',
+              target: 'org/app:src/types.ts#chk1',
+              kind: 'HAS_CHUNK',
+            },
+          ],
+        },
+        'symbol'
+      );
+
+      expect(mapped.nodes[0].kind).toBe('interface');
+      expect(mapped.nodes[0].language).toBe('TypeScript');
+      expect(mapped.nodes[0].signature).toBe('interface UserProps {}');
+      expect(mapped.nodes[1].kind).toBe('import');
+      expect(mapped.edges[0].kind).toBe('contains');
+      expect(mapped.edges[1].kind).toBe('has_chunk');
+
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ files_count: 2, total_symbols: 3, relationships_count: 1 }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const sparseStats = await getRepoStats('org/app');
+      expect(sparseStats.languages).toEqual([]);
+    });
+
+    it('surfaces explicit HTTP errors from getGraph instead of silently falling back to mock data', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        json: async () => ({ detail: 'Neo4j session timeout' }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      await expect(getGraph('org/app', 'file')).rejects.toThrow(/Neo4j session timeout/i);
+    });
+  });
+});
+
+
+describe('real indexing controls', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('submits an explicit, repo-scoped index request and uses actual completed counts', async () => {
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      success: true, files_indexed: 7, warnings: ['Vector search may be incomplete.'],
+    })));
+    vi.stubGlobal('fetch', request);
+    const status = await retryIndex('owner/project');
+    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith('/api/repos/owner%2Fproject/graph/index', expect.objectContaining({ method: 'POST' }));
+    expect(status).toMatchObject({ state: 'ready', files_done: 7 });
+    expect(status.stage).toContain('Vector search');
+  });
+
+  it('reports indexing failures even when the response used HTTP 200', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      success: false, error: 'No supported source files could be indexed.',
+    }))));
+    await expect(indexRepository('owner/project')).rejects.toThrow('No supported source files');
+  });
+
+  it('checks actual index status instead of returning registration progress', async () => {
+    const response = { state: 'ready', files_done: 5 };
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify(response)));
+    vi.stubGlobal('fetch', request);
+    await expect(getIndexStatus('owner/project')).resolves.toEqual(response);
+    expect(request).toHaveBeenCalledWith('/api/repos/owner%2Fproject/status');
   });
 });

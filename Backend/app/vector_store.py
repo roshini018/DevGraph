@@ -18,11 +18,31 @@ from qdrant_client.models import (
 
 from app.config import get_settings
 from app.models import CodeChunk
+from app.repo_id import normalize_repo_id
 
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "devgraph_chunks"
 VECTOR_DIMENSION = 384
+
+
+def create_qdrant_client(
+    url: str,
+    api_key: str,
+    timeout: int = 30,
+) -> AsyncQdrantClient:
+    """Create an AsyncQdrantClient configured for cloud Qdrant reliability.
+
+    Sets an explicit 30s REST/gRPC timeout (overriding the 5s default) and
+    disables the synchronous startup compatibility probe thread, which emits
+    uninformative UserWarnings on cold starts or transient network delays.
+    """
+    return AsyncQdrantClient(
+        url=url,
+        api_key=api_key,
+        timeout=timeout,
+        check_compatibility=False,
+    )
 
 
 def _deterministic_code_embedding(text: str, dim: int = VECTOR_DIMENSION) -> list[float]:
@@ -123,14 +143,13 @@ async def generate_embedding(text: str) -> list[float]:
                             _OPENAI_AVAILABLE = False
                             _LAST_OPENAI_CHECK = now
                             logger.warning(
-                                "OpenAI embedding API returned status %d, switching to fast deterministic projection for all remaining chunks: %s",
+                                "OpenAI embeddings returned HTTP %d. Using deterministic code vectors.",
                                 resp.status_code,
-                                resp.text[:150],
                             )
                 except Exception as e:
                     _OPENAI_AVAILABLE = False
                     _LAST_OPENAI_CHECK = now
-                    logger.warning("OpenAI embedding API failed (%s), switching to fast deterministic projection", e)
+                    logger.warning("OpenAI embeddings failed (%s). Using deterministic code vectors.", type(e).__name__)
 
     return _deterministic_code_embedding(text)
 
@@ -175,7 +194,7 @@ async def upsert_chunks(
     if not chunks:
         return 0
 
-    clean_repo_id = repo_id.strip().lower()
+    clean_repo_id = normalize_repo_id(repo_id)
     await ensure_collection(client)
 
     points: list[PointStruct] = []
@@ -208,7 +227,7 @@ async def upsert_chunks(
             await client.upsert(collection_name=COLLECTION_NAME, points=batch)
             total_upserted += len(batch)
         except Exception as exc:
-            logger.error("Failed to upsert batch %d..%d to Qdrant: %s", i, i + len(batch), exc)
+            logger.error("Failed to upsert batch %d..%d to Qdrant (%s)", i, i + len(batch), type(exc).__name__)
 
     logger.info("Upserted %d code chunk embeddings to Qdrant for repo %s", total_upserted, repo_id)
     return total_upserted
@@ -221,7 +240,7 @@ async def search_chunks(
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     """Dense vector search over code chunks for a given repository."""
-    clean_repo_id = repo_id.strip().lower()
+    clean_repo_id = normalize_repo_id(repo_id)
     query_vec = await generate_embedding(query)
 
     query_filter = Filter(
@@ -276,7 +295,7 @@ async def search_chunks(
 
 async def delete_repo_chunks(client: AsyncQdrantClient, repo_id: str) -> None:
     """Delete all vector points belonging to a repository (used during clean re-indexing)."""
-    clean_repo_id = repo_id.strip().lower()
+    clean_repo_id = normalize_repo_id(repo_id)
     try:
         await client.delete(
             collection_name=COLLECTION_NAME,

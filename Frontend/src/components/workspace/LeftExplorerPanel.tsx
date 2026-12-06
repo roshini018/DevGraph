@@ -59,7 +59,8 @@ export const LeftExplorerPanel: React.FC = () => {
     selectedRepo,
   } = useAppStore();
 
-  const [tree, setTree] = useState<TreeNode | null>(null);
+  const [treeRetry, setTreeRetry] = useState(0);
+  const [treeResult, setTreeResult] = useState<{ request: string; tree?: TreeNode; error?: string } | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     new Set(['src', 'src/api', 'src/services', 'src/models', 'src/utils', 'tests'])
@@ -73,12 +74,15 @@ export const LeftExplorerPanel: React.FC = () => {
     ? decodeURIComponent(routeRepoId)
     : selectedRepo?.full_name || selectedRepo?.id || selectedRepo?.repo_name || 'my-store';
   const isMockDemo = repoId === 'my-store' || repoId === 'repo-1' || repoId === 'default';
+  const treeRequest = JSON.stringify([repoId, treeRetry]);
+  const currentTree = treeResult?.request === treeRequest ? treeResult : null;
+  const tree = currentTree?.tree;
 
   useEffect(() => {
     let isMounted = true;
     getFileTree(repoId).then(t => {
       if (isMounted) {
-        setTree(t);
+        setTreeResult({ request: treeRequest, tree: t });
         if (t?.children && t.children.length > 0) {
           const topLevelDirs = t.children.filter(c => c.type === 'directory').map(c => c.path);
           if (topLevelDirs.length > 0) {
@@ -103,19 +107,23 @@ export const LeftExplorerPanel: React.FC = () => {
               if (node.children) return node.children.some(c => activeBelongs(c, path));
               return false;
             };
+            const { activeFile } = useAppStore.getState();
             if (!activeFile || !activeBelongs(t, activeFile)) {
               openTab(first);
             }
           }
         }
       }
-    }).catch(err => {
-      console.error('Failed to load file tree:', err);
+    }).catch((err: unknown) => {
+      if (isMounted) {
+        const message = err instanceof Error ? err.message : 'Could not load the repository files.';
+        setTreeResult({ request: treeRequest, error: message });
+      }
     });
     return () => {
       isMounted = false;
     };
-  }, [repoId]);
+  }, [openTab, repoId, treeRequest]);
 
   // Close context menu on click outside or escape
   useEffect(() => {
@@ -349,6 +357,13 @@ export const LeftExplorerPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto py-1.5 space-y-0.5 font-sans">
         {tree ? (
           renderNode(tree)
+        ) : currentTree?.error ? (
+          <div className="space-y-2 p-4 text-xs">
+            <p role="alert" className="break-words text-muted">{currentTree.error}</p>
+            <Button size="sm" variant="secondary" onClick={() => setTreeRetry(attempt => attempt + 1)}>
+              Retry file tree
+            </Button>
+          </div>
         ) : (
           <div className="p-4 text-subtle text-xs animate-pulse">Loading tree...</div>
         )}

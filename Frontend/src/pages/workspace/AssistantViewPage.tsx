@@ -80,6 +80,7 @@ export const AssistantViewPage: React.FC = () => {
     addMessage,
     clearConversation,
     selectedRepo,
+    openFile,
   } = useAppStore();
 
   const { repoId: routeRepoId } = useParams<{ repoId: string }>();
@@ -167,9 +168,11 @@ export const AssistantViewPage: React.FC = () => {
     });
 
     setLoading(true);
+    const requestRepo = useAppStore.getState().selectedRepo?.full_name;
 
     try {
       const result = await ask(prompt, repoId);
+      if (useAppStore.getState().selectedRepo?.full_name !== requestRepo) return;
       addMessage({
         sender: 'assistant',
         content: result.answer,
@@ -177,10 +180,11 @@ export const AssistantViewPage: React.FC = () => {
         latency_ms: result.latency_ms,
         citations: result.citations,
       });
-    } catch {
+    } catch (error) {
+      if (useAppStore.getState().selectedRepo?.full_name !== requestRepo) return;
       addMessage({
         sender: 'assistant',
-        content: 'Failed to query codebase index. Please retry.',
+        content: error instanceof Error ? error.message : 'Failed to query codebase index. Please retry.',
         verified: false,
       });
     } finally {
@@ -191,14 +195,14 @@ export const AssistantViewPage: React.FC = () => {
   return (
     <div className="flex-1 flex h-full bg-ide text-text font-sans select-none overflow-hidden">
       {/* 1. LEFT SIDEBAR (repo context, recent conversations, New conversation) */}
-      <aside className="w-64 bg-surface border-r border-line flex flex-col shrink-0 overflow-hidden text-xs">
+      <aside className="hidden w-56 shrink-0 flex-col overflow-hidden border-r border-line bg-surface text-xs lg:flex xl:w-64">
         {/* Repo Context Card */}
         <div className="p-4 border-b border-line space-y-2.5 bg-surface">
           <div className="flex items-center justify-between">
             <span className="font-mono text-[10px] font-semibold text-subtle uppercase tracking-wider">
               Repository Context
             </span>
-            <Badge variant="success">AST Ready</Badge>
+            {selectedRepo?.status.state === 'ready' && <Badge variant="success">Indexed</Badge>}
           </div>
 
           <div className="space-y-1">
@@ -263,7 +267,7 @@ export const AssistantViewPage: React.FC = () => {
       </aside>
 
       {/* 2. CENTER CONVERSATION COLUMN (centered 720px, composer pinned to bottom) */}
-      <main className="flex-1 flex flex-col h-full overflow-hidden bg-ide relative">
+      <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-ide">
         <div className="flex-1 overflow-y-auto p-6 select-text">
           <div className="max-w-[720px] w-full mx-auto space-y-6">
             {conversation.length === 0 ? (
@@ -272,13 +276,13 @@ export const AssistantViewPage: React.FC = () => {
                 <div className="space-y-3">
                   <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-line bg-raised font-mono text-xs text-muted">
                     <Sparkles className="w-3.5 h-3.5 text-green-bright" />
-                    <span>Deterministic Codebase Assistant</span>
+                    <span>Repository Assistant</span>
                   </div>
                   <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-text">
                     Ask your codebase anything.
                   </h1>
                   <p className="text-muted text-sm leading-relaxed max-w-xl">
-                    Queries are synthesized from verified abstract syntax trees, symbol inheritance hierarchies, and shortest-path blast radius calculations.
+                    Answers use indexed code and graph context. Retrieved code may be sent to the configured model provider.
                   </p>
                 </div>
 
@@ -360,10 +364,10 @@ export const AssistantViewPage: React.FC = () => {
                                 <div className="flex items-center gap-2">
                                   <CheckCircle2 className="w-4 h-4 text-green-bright shrink-0" />
                                   <span className="font-semibold uppercase tracking-wider text-[11px]">
-                                    Verified Evidence
+                                    Indexed citations
                                   </span>
                                   <span className="text-[10px] text-green-bright/80 hidden sm:inline">
-                                    • Exact AST proofs matched
+                                    • Retrieved source context
                                   </span>
                                 </div>
                                 <span className="text-[10px] text-green-bright/70 font-mono">
@@ -375,10 +379,10 @@ export const AssistantViewPage: React.FC = () => {
                                 <div className="flex items-center gap-2">
                                   <AlertTriangle className="w-4 h-4 text-ember shrink-0" />
                                   <span className="font-semibold uppercase tracking-wider text-[11px]">
-                                    Could not verify this answer
+                                    No indexed citations for this answer
                                   </span>
                                 </div>
-                                <span className="text-[10px] text-subtle">Unverified</span>
+                                <span className="text-[10px] text-subtle">No citations</span>
                               </div>
                             )}
                           </div>
@@ -401,18 +405,24 @@ export const AssistantViewPage: React.FC = () => {
                             <div className="text-[10px] uppercase font-semibold text-subtle flex items-center justify-between">
                               <span>Underlying Source Evidence</span>
                               <span className="text-green-bright text-[10px]">
-                                {msg.citations.length} AST citations mapped
+                                {msg.citations.length} source citations
                               </span>
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {msg.citations.map(cit => (
-                                <div
+                                <button
+                                  type="button"
                                   key={cit.id}
-                                  className="p-2 rounded bg-surface border border-line flex items-center justify-between text-[11px]"
+                                  onClick={() => {
+                                    openFile(cit.file_path, cit.start_line, cit.end_line);
+                                    navigate(`/w/${encodeURIComponent(repoId)}`);
+                                  }}
+                                  title={`${cit.file_path}:${cit.start_line}`}
+                                  className="flex min-w-0 items-center justify-between gap-2 rounded border border-line bg-surface p-2 text-left text-[11px] hover:bg-raised"
                                 >
                                   <span className="text-text font-medium truncate">{cit.symbol}</span>
                                   <span className="text-subtle text-[10px] truncate">{cit.file_path}:{cit.start_line}</span>
-                                </div>
+                                </button>
                               ))}
                             </div>
                           </div>
@@ -428,7 +438,7 @@ export const AssistantViewPage: React.FC = () => {
             {loading && (
               <div className="p-3.5 rounded-lg bg-surface border border-line flex items-center gap-3 text-xs text-subtle font-mono animate-pulse">
                 <Loader2 className="w-4 h-4 text-green-bright animate-spin" />
-                <span>Searching codebase AST &amp; calculating blast radius...</span>
+                <span>Searching indexed code and graph context...</span>
               </div>
             )}
 
@@ -484,7 +494,7 @@ export const AssistantViewPage: React.FC = () => {
       </main>
 
       {/* 3. RIGHT EVIDENCE PANEL FOR THE SELECTED ANSWER */}
-      <aside className="w-80 bg-surface border-l border-line flex flex-col shrink-0 overflow-hidden font-sans text-xs">
+      <aside className="hidden w-72 shrink-0 flex-col overflow-hidden border-l border-line bg-surface font-sans text-xs lg:flex xl:w-80">
         <div className="h-10 px-4 border-b border-line flex items-center justify-between shrink-0 bg-surface">
           <div className="flex items-center gap-2">
             <BookOpen className="w-3.5 h-3.5 text-green-bright" />
@@ -504,7 +514,7 @@ export const AssistantViewPage: React.FC = () => {
           {selectedMessage?.citations && selectedMessage.citations.length > 0 ? (
             <div className="space-y-3">
               <div className="text-[10px] font-mono uppercase text-subtle tracking-wider">
-                AST Grounded Proofs
+                Retrieved source
               </div>
               {selectedMessage.citations.map(cit => (
                 <EvidenceCard key={cit.id} citation={cit} />
@@ -516,7 +526,7 @@ export const AssistantViewPage: React.FC = () => {
               <div className="space-y-1">
                 <div className="text-xs font-semibold text-text">No citations selected</div>
                 <p className="text-[11px] text-subtle">
-                  Ask a question or click on an assistant response to inspect its exact AST evidence cards and line citations.
+                  Ask a question or click on an assistant response to inspect its retrieved source excerpts and line citations.
                 </p>
               </div>
             </div>

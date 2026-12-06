@@ -63,6 +63,8 @@ export const ReposPage: React.FC = () => {
     setActiveFile(null);
   };
 
+  const [signOutError, setSignOutError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
   const [connectedRepos, setConnectedRepos] = useState<ConnectedRepo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -104,17 +106,8 @@ export const ReposPage: React.FC = () => {
       clearWorkspaceState();
       setSelectedRepo(connected);
 
-      // Step 2: Trigger background graph indexing (AST parse → Neo4j → Qdrant → BM25)
-      // This runs asynchronously — navigation happens immediately, graph loads when ready
-      const repoId = connected.full_name;
-      fetch(`/api/repos/${encodeURIComponent(repoId)}/graph/index`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clear_existing: true, max_files: 150 }),
-      }).catch(() => {/* indexing errors handled in GraphViewPage */});
-
       // Navigate using the full_name slug (owner/repo)
-      navigate(`/w/${encodeURIComponent(connected.full_name)}`);
+      navigate(`/w/${encodeURIComponent(connected.full_name)}/graph`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to analyze repository.';
       setPublicUrlError(msg);
@@ -133,7 +126,7 @@ export const ReposPage: React.FC = () => {
       const errorMsg =
         err && typeof err === 'object' && 'error' in err
           ? (err as { error: { message: string } }).error.message
-          : 'Failed to fetch repositories from GitHub';
+          : err instanceof Error ? err.message : 'Failed to fetch repositories from GitHub';
       setError(errorMsg);
     } finally {
       setLoading(false);
@@ -151,7 +144,7 @@ export const ReposPage: React.FC = () => {
           const errorMsg =
             err && typeof err === 'object' && 'error' in err
               ? (err as { error: { message: string } }).error.message
-              : 'Failed to fetch repositories from GitHub';
+              : err instanceof Error ? err.message : 'Failed to fetch repositories from GitHub';
           setError(errorMsg);
         }
       })
@@ -182,8 +175,10 @@ export const ReposPage: React.FC = () => {
           description: `Repository (${cr.language}) connected via GitHub.`,
           language: cr.language,
           is_private: Boolean((cr as { private?: boolean; is_private?: boolean }).private ?? (cr as { private?: boolean; is_private?: boolean }).is_private ?? false),
-          updated_at: 'Just now',
-          status: cr.status.state === 'ready' ? 'ready' : cr.status.state === 'failed' ? 'failed' : 'indexing',
+          updated_at: Number.isNaN(Date.parse(cr.updated_at)) ? '' : new Date(cr.updated_at).toLocaleDateString(),
+          status: cr.status.state === 'pending' ? 'not_indexed'
+            : cr.status.state === 'ready' ? 'ready'
+            : cr.status.state === 'failed' ? 'failed' : 'indexing',
           file_count: cr.file_count,
           symbol_count: cr.symbol_count,
         });
@@ -241,7 +236,7 @@ export const ReposPage: React.FC = () => {
     if (!confirmModalRepo) return;
     const repo = confirmModalRepo;
     setConfirmModalRepo(null);
-    navigate(`/repos/${encodeURIComponent(repo.full_name)}/indexing`);
+    navigate(`/repos/${encodeURIComponent(repo.full_name)}/indexing`, { state: { startIndexing: true } });
   };
 
   const getLanguageColor = (lang: string) => {
@@ -283,15 +278,26 @@ export const ReposPage: React.FC = () => {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => {
-              disconnectGithub();
-              navigate('/connect');
+            disabled={signingOut}
+            onClick={async () => {
+              setSigningOut(true);
+              setSignOutError('');
+              try {
+                await disconnectGithub();
+                navigate('/connect');
+              } catch (error) {
+                setSignOutError(error instanceof Error ? error.message : 'Could not sign out. Please retry.');
+              } finally {
+                setSigningOut(false);
+              }
             }}
           >
-            Disconnect
+            {signingOut ? 'Signing out…' : 'Disconnect'}
           </Button>
         </div>
       </div>
+
+      {signOutError && <p role="alert" className="mx-auto max-w-6xl px-4 py-2 text-sm text-danger">{signOutError}</p>}
 
       {/* Option 2: Public Repository URL Ingestion Box */}
       <div className="p-5 rounded-lg border border-line bg-surface space-y-3">
@@ -305,7 +311,7 @@ export const ReposPage: React.FC = () => {
             </h2>
           </div>
           <span className="text-[11px] font-mono text-subtle">
-            Python 3.9+ AST extraction
+            Tree-sitter source analysis
           </span>
         </div>
 
@@ -424,7 +430,7 @@ export const ReposPage: React.FC = () => {
       {isCurrentError && (
         <ErrorState
           title="Could not load repositories"
-          whatHappened={error || 'Simulated API connection failure.'}
+          whatHappened={error || 'Repository information is temporarily unavailable.'}
           nextStep="Verify your GitHub OAuth token and network connection, then retry."
           onRetry={fetchData}
         />
@@ -543,17 +549,16 @@ export const ReposPage: React.FC = () => {
                         <span>{repo.language}</span>
                       </span>
 
-                      <span>•</span>
-                      <span>{repo.updated_at}</span>
+                      {repo.updated_at && <><span>•</span><span>{repo.updated_at}</span></>}
 
-                      {repo.file_count && (
+                      {Boolean(repo.file_count) && (
                         <>
                           <span>•</span>
                           <span>{repo.file_count} files</span>
                         </>
                       )}
 
-                      {repo.symbol_count && (
+                      {Boolean(repo.symbol_count) && (
                         <>
                           <span>•</span>
                           <span>{repo.symbol_count} symbols</span>

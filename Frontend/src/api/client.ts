@@ -41,15 +41,61 @@ import {
 import { getMockControlsState } from './mockState';
 
 // Helper to determine mock mode
-export const USE_MOCKS = import.meta.env.VITE_USE_MOCKS !== 'false';
+export const USE_MOCKS = import.meta.env.VITE_USE_MOCKS === 'true';
+const isSampleRepo = (id?: string) => id === 'my-store' || id === 'acme/my-store';
+
+function _normalizeSymbolKind(rawKind: string): SymbolKind {
+  switch (rawKind.toLowerCase()) {
+    case 'file':
+      return 'file';
+    case 'class':
+      return 'class';
+    case 'method':
+      return 'method';
+    case 'interface':
+      return 'interface';
+    case 'import':
+      return 'import';
+    case 'module':
+      return 'module';
+    case 'variable':
+      return 'variable';
+    default:
+      return 'function';
+  }
+}
+
+function _normalizeEdgeKind(rawKind: string): EdgeKind {
+  const lower = rawKind.toLowerCase();
+  if (lower.includes('import')) return 'imports';
+  if (lower.includes('inherit')) return 'inherits';
+  if (lower.includes('define')) return 'defines';
+  if (lower.includes('contain')) return 'contains';
+  if (lower.includes('chunk')) return 'has_chunk';
+  return 'calls';
+}
+
+async function _throwResponseError(res: Response, fallback: string): Promise<never> {
+  let msg = `${fallback} (HTTP ${res.status})`;
+  try {
+    const err = await res.json();
+    if (typeof err?.detail === 'string') msg = err.detail;
+    else if (typeof err?.message === 'string') msg = err.message;
+    else if (typeof err?.error?.message === 'string') msg = err.error.message;
+  } catch {
+    // ignore invalid JSON error payloads
+  }
+  throw new Error(msg);
+}
 
 /**
  * Maps raw backend Neo4j GraphElementsResponse into frontend GraphData.
  */
 export function mapBackendGraphToFrontend(
   data: unknown,
-  _mode: 'file' | 'symbol' = 'file'
+  mode: 'file' | 'symbol' = 'file'
 ): GraphData {
+  void mode;
   if (!data || typeof data !== 'object') {
     return { nodes: [], edges: [] };
   }
@@ -60,16 +106,7 @@ export function mapBackendGraphToFrontend(
 
   const nodes: GraphNode[] = rawNodes.map((item: unknown) => {
     const n = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-    const rawKind = String(n.kind || '').toLowerCase();
-
-    let kind: SymbolKind = 'function';
-    if (rawKind === 'file') kind = 'file';
-    else if (rawKind === 'class') kind = 'class';
-    else if (rawKind === 'method') kind = 'method';
-    else if (rawKind === 'variable') kind = 'variable';
-    else if (rawKind === 'function') kind = 'function';
-    else if (rawKind === 'import') kind = 'function';
-    else kind = 'function';
+    const kind = _normalizeSymbolKind(String(n.kind || ''));
 
     const id = String(n.id || '');
     let file = typeof n.file === 'string' ? n.file : '';
@@ -84,6 +121,9 @@ export function mapBackendGraphToFrontend(
     }
 
     const label = String(n.label || (id.includes(':') ? id.split(':').pop() : id) || 'symbol');
+    const signature = typeof n.signature === 'string' && n.signature ? n.signature : undefined;
+    const docstring = typeof n.docstring === 'string' && n.docstring ? n.docstring : undefined;
+    const language = typeof n.language === 'string' && n.language ? n.language : undefined;
 
     return {
       id,
@@ -92,14 +132,13 @@ export function mapBackendGraphToFrontend(
       file,
       start_line: typeof n.start_line === 'number' ? n.start_line : undefined,
       end_line: typeof n.end_line === 'number' ? n.end_line : undefined,
+      signature,
+      docstring,
+      language,
       description:
-        typeof n.docstring === 'string' && n.docstring
-          ? n.docstring
-          : typeof n.signature === 'string' && n.signature
-          ? n.signature
-          : typeof n.description === 'string'
-          ? n.description
-          : undefined,
+        docstring ??
+        signature ??
+        (typeof n.description === 'string' && n.description ? n.description : undefined),
       metrics: {
         in_degree: 0,
         out_degree: 0,
@@ -110,14 +149,7 @@ export function mapBackendGraphToFrontend(
 
   const edges: GraphEdge[] = rawEdges.map((item: unknown, idx: number) => {
     const e = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-    const rawKind = String(e.kind || '').toLowerCase();
-
-    let kind: EdgeKind = 'calls';
-    if (rawKind.includes('import')) kind = 'imports';
-    else if (rawKind.includes('inherit')) kind = 'inherits';
-    else if (rawKind.includes('define')) kind = 'defines';
-    else if (rawKind.includes('call')) kind = 'calls';
-    else kind = 'calls';
+    const kind = _normalizeEdgeKind(String(e.kind || ''));
 
     const source = String(e.source || '');
     const target = String(e.target || '');
@@ -212,6 +244,7 @@ export async function listRepos(): Promise<ConnectedRepo[]> {
 
   try {
     const res = await fetch('/api/repos');
+    if (!res.ok && !USE_MOCKS) await _throwResponseError(res, 'Could not list repositories');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -233,9 +266,9 @@ export async function listRepos(): Promise<ConnectedRepo[]> {
             full_name: fullName,
             branch: (r.default_branch || r.branch || 'main') as string,
             status: (r.status || {
-              state: 'ready',
-              stage: 'Repository connected',
-              progress: 100,
+              state: Number(r.file_count) > 0 ? 'ready' : 'pending',
+              stage: Number(r.file_count) > 0 ? 'Knowledge graph indexed' : 'Repository connected',
+              progress: Number(r.file_count) > 0 ? 100 : 0,
               files_total: r.file_count || 0,
               files_done: r.file_count || 0,
               error: null,
@@ -257,8 +290,8 @@ export async function listRepos(): Promise<ConnectedRepo[]> {
         return [...filteredPublic, ...mapped];
       }
     }
-  } catch {
-    // backend offline
+  } catch (error) {
+    if (!USE_MOCKS) throw error;
   }
 
   if (!USE_MOCKS) {
@@ -278,23 +311,13 @@ export async function listRepos(): Promise<ConnectedRepo[]> {
  * Get current indexing status and progress for a repository.
  */
 export async function getIndexStatus(_repoId: string = 'repo-1'): Promise<IndexStatus> {
-  const pub = PUBLIC_REPOS_STORE.get(_repoId);
-  if (pub) {
-    return pub.status;
-  }
-
-  try {
-    const res = await fetch(`/api/repos/${encodeURIComponent(_repoId)}/status`);
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch {
-    // backend offline
-  }
-
+  if (isSampleRepo(_repoId)) return MOCK_CONNECTED_REPO.status;
   if (!USE_MOCKS) {
     const res = await fetch(`/api/repos/${encodeURIComponent(_repoId)}/status`);
-    if (!res.ok) throw await res.json();
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.detail || `Could not load index status (HTTP ${res.status}).`);
+    }
     return res.json();
   }
 
@@ -478,11 +501,10 @@ export async function checkSession(): Promise<{
  * Log out and invalidate server-side session.
  */
 export async function logoutGithub(): Promise<void> {
-  try {
-    await fetch('/api/auth/logout', { method: 'POST' });
-  } catch {
-    // backend offline
-  }
+  const response = await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {
+    throw new Error('Could not reach DevGraph to sign out. Check your connection and retry.');
+  });
+  if (!response.ok) await _throwResponseError(response, 'Could not sign out');
 }
 
 // In-memory registry for public repositories analyzed in session
@@ -670,11 +692,30 @@ export function clearRegisteredPublicRepos(): void {
 /**
  * Retry indexing for a failed or stalled repository.
  */
+export async function indexRepository(repoId: string, maxFiles = 100): Promise<{
+  files_indexed: number;
+  warnings: string[];
+}> {
+  const response = await fetch(`/api/repos/${encodeURIComponent(repoId)}/graph/index`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clear_existing: true, max_files: maxFiles }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.success !== true) {
+    throw new Error(data.detail || data.error || `Indexing failed (HTTP ${response.status}).`);
+  }
+  return data;
+}
+
 export async function retryIndex(_repoId: string = 'repo-1'): Promise<IndexStatus> {
-  if (!USE_MOCKS) {
-    const res = await fetch(`/api/repos/${_repoId}/retry`, { method: 'POST' });
-    if (!res.ok) throw await res.json();
-    return res.json();
+  if (!USE_MOCKS && !isSampleRepo(_repoId)) {
+    const result = await indexRepository(_repoId);
+    return {
+      state: 'ready', progress: 100, files_total: result.files_indexed, files_done: result.files_indexed,
+      stage: ['Knowledge graph indexed.', ...(result.warnings ?? [])].join(' '), error: null,
+      updated_at: new Date().toISOString(),
+    };
   }
 
   await simulateDelay();
@@ -697,7 +738,7 @@ export async function retryIndex(_repoId: string = 'repo-1'): Promise<IndexStatu
 export async function getFileTree(_repoId?: string): Promise<TreeNode> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -748,7 +789,7 @@ export async function getFileTree(_repoId?: string): Promise<TreeNode> {
 export async function getFile(path: string, _repoId?: string): Promise<FileContent> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -815,7 +856,7 @@ export async function getGraph(
 
   const isDemo = !targetRepoId || targetRepoId === 'my-store' || targetRepoId === 'repo-1' || targetRepoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(targetRepoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -850,7 +891,7 @@ export async function getGraph(
 export async function getNodeDetail(nodeId: string, _repoId?: string): Promise<NodeDetail> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -869,7 +910,7 @@ export async function getNodeDetail(nodeId: string, _repoId?: string): Promise<N
   }
 
   const res = await fetch(`/api/repos/${encodeURIComponent(_repoId || 'default')}/node/${encodeURIComponent(nodeId)}`);
-  if (!res.ok) throw await res.json();
+  if (!res.ok) await _throwResponseError(res, `Failed to fetch node details for "${nodeId}"`);
   return res.json();
 }
 
@@ -883,7 +924,7 @@ export async function getConnection(
 ): Promise<ConnectionResult> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -893,7 +934,7 @@ export async function getConnection(
   const res = await fetch(
     `/api/repos/${encodeURIComponent(_repoId || 'default')}/connection?source=${encodeURIComponent(sourceId)}&target=${encodeURIComponent(targetId)}`
   );
-  if (!res.ok) throw await res.json();
+  if (!res.ok) await _throwResponseError(res, 'Failed to compute connection path');
   return res.json();
 }
 
@@ -907,7 +948,7 @@ export async function getImpact(
 ): Promise<ImpactResult> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -929,7 +970,7 @@ export async function getImpact(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ targets: targetIds, depth }),
   });
-  if (!res.ok) throw await res.json();
+  if (!res.ok) await _throwResponseError(res, 'Impact analysis failed');
   return res.json();
 }
 
@@ -939,7 +980,7 @@ export async function getImpact(
 export async function ask(question: string, _repoId?: string): Promise<AskResult> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -951,7 +992,7 @@ export async function ask(question: string, _repoId?: string): Promise<AskResult
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question }),
   });
-  if (!res.ok) throw await res.json();
+  if (!res.ok) await _throwResponseError(res, 'Could not query the repository index');
   return res.json();
 }
 
@@ -961,7 +1002,7 @@ export async function ask(question: string, _repoId?: string): Promise<AskResult
 export async function search(query: string, _repoId?: string): Promise<SearchResult> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -986,7 +1027,7 @@ export async function search(query: string, _repoId?: string): Promise<SearchRes
 export async function getRepoStats(_repoId?: string): Promise<RepoStats> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 
@@ -1023,7 +1064,7 @@ export async function getRepoStats(_repoId?: string): Promise<RepoStats> {
     symbols_count: data.total_symbols ?? data.symbols_count ?? 0,
     edges_count: data.relationships_count ?? data.edges_count ?? 0,
     unresolved_edges_count: data.unresolved_edges_count ?? 0,
-    languages: data.languages ?? ['Python'],
+    languages: Array.isArray(data.languages) ? data.languages : [],
   };
 }
 
@@ -1033,7 +1074,7 @@ export async function getRepoStats(_repoId?: string): Promise<RepoStats> {
 export async function listFiles(_repoId?: string): Promise<FileContent[]> {
   const isDemo = !_repoId || _repoId === 'my-store' || _repoId === 'repo-1' || _repoId === 'default';
 
-  if (isDemo && USE_MOCKS) {
+  if ((isDemo && USE_MOCKS) || isSampleRepo(_repoId)) {
     await simulateDelay();
     checkSimulatedError();
 

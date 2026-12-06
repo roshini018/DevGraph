@@ -8,6 +8,7 @@ from qdrant_client import AsyncQdrantClient
 
 from app.bm25_index import search_bm25
 from app.graph import get_candidate_repo_ids
+from app.repo_id import normalize_repo_id
 from app.vector_store import search_chunks
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ def reciprocal_rank_fusion(
 
 async def _one_hop_expansion(
     driver: AsyncDriver,
-    chunk_ids: list[str],
+    chunks: list[dict[str, Any]],
     repo_id: str,
     database: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -57,26 +58,21 @@ async def _one_hop_expansion(
     repo_ids = get_candidate_repo_ids(repo_id)
     kwargs = {"database": database} if database else {}
 
-    # Extract symbol names and file paths from chunk IDs
-    symbols: set[str] = set()
-    file_paths: set[str] = set()
-    for cid in chunk_ids:
-        parts = cid.split(":")
-        if len(parts) >= 3:
-            file_paths.add(parts[1] if len(parts) > 1 else "")
-            # Last part is often the symbol name
-            if len(parts) >= 4:
-                symbols.add(parts[-1])
-
-    if not symbols:
+    targets = [
+        {"name": chunk["symbol_name"], "path": chunk["file_path"]}
+        for chunk in chunks if chunk.get("symbol_name") and chunk.get("file_path")
+    ]
+    if not targets:
         return []
 
     expansion_query = """
+    UNWIND $targets AS symbol
     MATCH (n)
-    WHERE n.repo_id IN $repo_ids AND n.name IN $symbols
-    OPTIONAL MATCH (n)-[:CALLS]->(callee)
-    OPTIONAL MATCH (caller)-[:CALLS]->(n)
-    OPTIONAL MATCH (n)-[:INHERITS]->(parent)
+    WHERE n.repo_id IN $repo_ids AND n.name = symbol.name AND n.file_path = symbol.path
+    WITH DISTINCT n
+    OPTIONAL MATCH (n)-[:CALLS]->(callee) WHERE callee.repo_id IN $repo_ids
+    OPTIONAL MATCH (caller)-[:CALLS]->(n) WHERE caller.repo_id IN $repo_ids
+    OPTIONAL MATCH (n)-[:INHERITS]->(parent) WHERE parent.repo_id IN $repo_ids
     WITH n, collect(DISTINCT callee.name) AS callees, collect(DISTINCT caller.name) AS callers, collect(DISTINCT parent.name) AS parents
     RETURN n.id AS id, n.name AS name, n.file_path AS file_path,
            n.signature AS signature, labels(n) AS labels,
@@ -89,7 +85,7 @@ async def _one_hop_expansion(
         async with driver.session(**kwargs) as session:
             res = await session.run(
                 expansion_query,
-                {"repo_ids": repo_ids, "symbols": list(symbols)},
+                {"repo_ids": repo_ids, "targets": targets},
             )
             async for rec in res:
                 expanded.append({
@@ -177,21 +173,22 @@ async def hybrid_retrieve(
 
     Returns dict with keys: context, chunks, graph_context, fused_results
     """
+    clean_repo_id = normalize_repo_id(repo_id)
+
     # Step 1: Dense vector search
-    vector_results = await search_chunks(qdrant_client, repo_id, query, limit=top_k)
+    vector_results = await search_chunks(qdrant_client, clean_repo_id, query, limit=top_k)
 
     # Step 2: BM25 keyword search
-    bm25_results = search_bm25(repo_id, query, limit=top_k)
+    bm25_results = search_bm25(clean_repo_id, query, limit=top_k)
 
     # Step 3: Reciprocal Rank Fusion
     fused = reciprocal_rank_fusion([vector_results, bm25_results], id_key="chunk_id")
 
     # Step 4: 1-hop Neo4j graph expansion on top fused chunks
-    top_chunk_ids = [c["chunk_id"] for c in fused[:6] if c.get("chunk_id")]
     graph_context: list[dict[str, Any]] = []
-    if top_chunk_ids and neo4j_driver:
+    if fused and neo4j_driver:
         graph_context = await _one_hop_expansion(
-            neo4j_driver, top_chunk_ids, repo_id, database=database
+            neo4j_driver, fused[:6], clean_repo_id, database=database
         )
 
     # Step 5: Build structured context

@@ -23,8 +23,11 @@ client = TestClient(app, follow_redirects=False)
 
 
 @pytest.fixture(autouse=True)
-def clear_settings_cache():
+def clear_settings_cache(monkeypatch, tmp_path, grant_mock_repository_access):
     """Ensure lru_cache, _PUBLIC_REPOS, and mock responses are cleared before and after every test."""
+    import main as _main
+    monkeypatch.setattr(_main, "_DATA_DIR", tmp_path)
+    monkeypatch.setattr(_main, "_REPOS_FILE", tmp_path / "repos.json")
     get_settings.cache_clear()
     _PUBLIC_REPOS.clear()
     _REDEEMED_STATES.clear()
@@ -348,15 +351,36 @@ class TestReposPublic:
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["repo_id"] == "pallets-flask"
+        assert data["repo_id"] == "pallets/flask"
         assert data["repo_name"] == "flask"
         assert data["full_name"] == "pallets/flask"
         assert data["default_branch"] == "main"
         assert data["language"] == "Python"
         assert data["state"] == "pending"
-        assert "not yet implemented" in data["stage"]
+        assert "Index its code" in data["stage"]
         assert data["progress"] == 0
         assert data["error"] is None
+
+    def test_public_registration_recognizes_an_existing_graph(self, monkeypatch):
+        import main
+        from app.models import GraphStatsResponse
+
+        _set_required_env(monkeypatch)
+        self._mock_github_repo(monkeypatch)
+        driver = object()
+        monkeypatch.setattr(main.app.state, "neo4j", driver, raising=False)
+
+        async def graph_stats(actual_driver, repo_id, database):
+            assert actual_driver is driver
+            assert repo_id == "pallets/flask"
+            return GraphStatsResponse(repo_id=repo_id, files_count=8, total_symbols=20, relationships_count=52)
+
+        monkeypatch.setattr(main, "get_graph_stats", graph_stats)
+        response = client.post("/api/repos/public", json={"url": "https://github.com/pallets/flask"})
+        assert response.status_code == 200
+        assert response.json()["state"] == "ready"
+        assert response.json()["files_done"] == 8
+        assert main._PUBLIC_REPOS["pallets/flask"]["file_count"] == 8
 
     def test_repo_not_found(self, monkeypatch):
         """Should return 404 for non-existent repositories."""
@@ -486,7 +510,7 @@ class TestReposTree:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/tree")
+        resp = client.get("/api/repos/pallets/flask/tree")
         assert resp.status_code == 200
         data = resp.json()
 
@@ -515,7 +539,7 @@ class TestReposTree:
         MockAsyncClient.shared_get_responses = [MockResponse(404, {"message": "Not Found"})]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/nonexistent-repo/tree")
+        resp = client.get("/api/repos/nonexistent/repo/tree")
         assert resp.status_code == 404
 
     def test_get_tree_rate_limited(self, monkeypatch):
@@ -528,7 +552,7 @@ class TestReposTree:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/tree")
+        resp = client.get("/api/repos/pallets/flask/tree")
         assert resp.status_code == 502
         assert "rate limit" in resp.json()["detail"].lower()
 
@@ -561,7 +585,7 @@ class TestReposFile:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/file?path=src/main.py")
+        resp = client.get("/api/repos/pallets/flask/file?path=src/main.py")
         assert resp.status_code == 200
         data = resp.json()
         assert data["path"] == "src/main.py"
@@ -574,21 +598,21 @@ class TestReposFile:
     def test_get_file_path_traversal(self, monkeypatch):
         """Should reject directory traversal attempts with 400."""
         _set_required_env(monkeypatch)
-        resp = client.get("/api/repos/pallets-flask/file?path=../../etc/passwd")
+        resp = client.get("/api/repos/pallets/flask/file?path=../../etc/passwd")
         assert resp.status_code == 400
         assert "invalid" in resp.json()["detail"].lower()
 
     def test_get_file_empty_path(self, monkeypatch):
         """Should return 400 for empty path."""
         _set_required_env(monkeypatch)
-        resp = client.get("/api/repos/pallets-flask/file?path=")
+        resp = client.get("/api/repos/pallets/flask/file?path=")
         assert resp.status_code == 400
         assert "empty" in resp.json()["detail"].lower()
 
     def test_get_file_binary_extension(self, monkeypatch):
         """Should return 400 for binary file extensions."""
         _set_required_env(monkeypatch)
-        resp = client.get("/api/repos/pallets-flask/file?path=assets/logo.png")
+        resp = client.get("/api/repos/pallets/flask/file?path=assets/logo.png")
         assert resp.status_code == 400
         assert "binary" in resp.json()["detail"].lower()
 
@@ -613,7 +637,7 @@ class TestReposFile:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/file?path=data.dat")
+        resp = client.get("/api/repos/pallets/flask/file?path=data.dat")
         assert resp.status_code == 400
         assert "binary" in resp.json()["detail"].lower()
 
@@ -636,7 +660,7 @@ class TestReposFile:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/file?path=huge.txt")
+        resp = client.get("/api/repos/pallets/flask/file?path=huge.txt")
         assert resp.status_code == 413
         assert "maximum viewable size" in resp.json()["detail"].lower()
 
@@ -650,7 +674,7 @@ class TestReposFile:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/file?path=src")
+        resp = client.get("/api/repos/pallets/flask/file?path=src")
         assert resp.status_code == 400
         assert "directory" in resp.json()["detail"].lower()
 
@@ -664,7 +688,7 @@ class TestReposFile:
         ]
         monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
-        resp = client.get("/api/repos/pallets-flask/file?path=nonexistent.py")
+        resp = client.get("/api/repos/pallets/flask/file?path=nonexistent.py")
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"].lower()
 
@@ -848,12 +872,15 @@ class TestAuthSessionsAndRepos:
         assert data[1]["name"] == "private-repo"
         assert data[1]["private"] is True
 
-        # Test status endpoint for registered repo and bare name
-        status_resp = client.get("/api/repos/public-repo/status")
+        # Test status endpoint for registered canonical owner/repo (and reject bare name)
+        status_resp = client.get("/api/repos/repouser/public-repo/status")
         assert status_resp.status_code == 200
         status_data = status_resp.json()
-        assert status_data["state"] == "ready"
+        assert status_data["state"] == "pending"
         assert "stage" in status_data
+
+        bare_resp = client.get("/api/repos/public-repo/status")
+        assert bare_resp.status_code == 400
 
         client.cookies.clear()
 

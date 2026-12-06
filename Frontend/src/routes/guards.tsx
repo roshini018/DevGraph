@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
 import { MOCK_CONNECTED_REPO } from '../mocks/repo';
-import { getRegisteredPublicRepos, listRepos } from '../api/client';
+import { checkSession, getRegisteredPublicRepos, listRepos } from '../api/client';
 import type { ConnectedRepo } from '../types/api';
 import { ErrorState } from '../components/ui/ErrorState';
 
@@ -11,10 +11,22 @@ import { ErrorState } from '../components/ui/ErrorState';
  * Redirects unauthenticated visitors to /connect.
  */
 export const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user } = useAppStore();
+  const { setUser } = useAppStore();
   const location = useLocation();
+  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
 
-  if (!user) {
+  useEffect(() => {
+    let active = true;
+    void checkSession().then(session => {
+      if (!active) return;
+      setUser(session.user);
+      setAuthenticated(session.authenticated);
+    });
+    return () => { active = false; };
+  }, [setUser]);
+
+  if (authenticated === null) return <p role="status" className="p-6 text-sm text-muted">Checking GitHub session…</p>;
+  if (!authenticated) {
     return <Navigate to="/connect" state={{ from: location }} replace />;
   }
 
@@ -105,9 +117,9 @@ export const RequireRepo: React.FC<{ children: React.ReactNode }> = ({ children 
         full_name: decodedRepoId,
         branch: 'main',
         status: {
-          state: 'ready',
-          stage: 'Repository connected',
-          progress: 100,
+          state: 'pending',
+          stage: 'Repository selected',
+          progress: 0,
           files_total: 0,
           files_done: 0,
           error: null,

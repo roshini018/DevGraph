@@ -1,10 +1,14 @@
 """Neo4j Knowledge Graph construction, idempotent ingestion, and query service for DevGraph."""
 
+import asyncio
+import logging
 import posixpath
 import re
 import time
 from typing import Any
-from neo4j import AsyncDriver
+from uuid import uuid4
+from neo4j import AsyncDriver, AsyncGraphDatabase
+from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
 from app.models import (
     CodeChunk,
     FileParseResult,
@@ -16,6 +20,62 @@ from app.models import (
     ParsedSymbol,
 )
 from app.parser import parse_source
+from app.repo_id import normalize_repo_id
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_ENTITY_BATCH_SIZE = 100
+_DEFAULT_CHUNK_BATCH_SIZE = 25
+_DEFAULT_EDGE_BATCH_SIZE = 150
+_TRANSIENT_NEO4J_ERRORS = (SessionExpired, ServiceUnavailable, TransientError, TimeoutError)
+
+
+def create_neo4j_driver(uri: str, username: str, password: str) -> AsyncDriver:
+    """Create an AsyncDriver tuned for cloud Neo4j AuraDB connection resilience."""
+    return AsyncGraphDatabase.driver(
+        uri,
+        auth=(username, password),
+        max_connection_lifetime=300,
+        liveness_check_timeout=30.0,
+        connection_timeout=30.0,
+        connection_acquisition_timeout=60.0,
+        keep_alive=True,
+    )
+
+
+def _iter_batches(items: list[dict[str, Any]], batch_size: int):
+    for i in range(0, len(items), batch_size):
+        yield items[i : i + batch_size]
+
+
+async def _run_write_with_retry(
+    driver: AsyncDriver,
+    query: str,
+    params: dict[str, Any],
+    session_kwargs: dict[str, Any],
+    max_attempts: int = 3,
+):
+    """Execute a parameterized write query in a fresh session, retrying defunct/transient errors."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with driver.session(**session_kwargs) as session:
+                res = await session.run(query, params)
+                return await res.consume()
+        except _TRANSIENT_NEO4J_ERRORS as exc:
+            last_exc = exc
+            if attempt >= max_attempts:
+                break
+            delay = 0.5 * (2 ** (attempt - 1))
+            logger.warning(
+                "Neo4j transient error on attempt %d/%d (%s); retrying in %.1fs",
+                attempt,
+                max_attempts,
+                exc,
+                delay,
+            )
+            await asyncio.sleep(delay)
+    raise last_exc  # type: ignore[misc]
 
 
 # ===========================================================================
@@ -56,8 +116,7 @@ async def ensure_schema_constraints(driver: AsyncDriver, database: str | None = 
                 await session.run(stmt)
                 created.append(stmt.split()[2])
             except Exception as exc:
-                # Some Neo4j configurations may throw if already in transition
-                pass
+                logger.debug("Schema statement skipped (%s): %s", stmt.split()[2], exc)
     return created
 
 
@@ -66,51 +125,12 @@ async def ensure_schema_constraints(driver: AsyncDriver, database: str | None = 
 # ===========================================================================
 
 def get_candidate_repo_ids(repo_id: str) -> list[str]:
-    """Return all valid identifier variants for a repository in Neo4j queries.
+    """Return the canonical 'owner/repo' (lowercase) identifier list for Neo4j queries.
 
-    Handles 'owner/repo', 'owner-repo', 'owner__repo', and bare repo names
-    consistently without mutating user input.
+    Strictly preserves repository ownership (no bare repo name or hyphenated fallback)
+    so 'alice/app' and 'bob/app' can never collide.
     """
-    clean = (repo_id or "").strip().lower()
-    candidates = {clean}
-    if "/" in clean:
-        parts = clean.split("/", 1)
-        candidates.add(f"{parts[0]}-{parts[1]}")
-        candidates.add(f"{parts[0]}__{parts[1]}")
-        candidates.add(parts[1])
-    elif "__" in clean:
-        parts = clean.split("__", 1)
-        candidates.add(f"{parts[0]}/{parts[1]}")
-        candidates.add(f"{parts[0]}-{parts[1]}")
-        candidates.add(parts[1])
-    elif "-" in clean:
-        parts = clean.split("-", 1)
-        candidates.add(f"{parts[0]}/{parts[1]}")
-        candidates.add(f"{parts[0]}__{parts[1]}")
-    return [c for c in candidates if c]
-
-
-def normalize_repo_id(repo_id: str) -> tuple[str, str]:
-    """Normalize any repo_id variant into (canonical_slug, hyphen_slug).
-
-    Examples:
-      'owner/MyRepo'    -> ('owner/myrepo',    'owner-myrepo')
-      'owner-MyRepo'    -> ('owner/myrepo',    'owner-myrepo')
-      'owner__MyRepo'   -> ('owner/myrepo',    'owner-myrepo')
-      'single-repo'     -> ('single/repo',     'single-repo')
-    """
-    clean = (repo_id or "").strip().lower()
-    if "/" in clean:
-        parts = clean.split("/", 1)
-        return clean, f"{parts[0]}-{parts[1]}"
-    if "__" in clean:
-        parts = clean.split("__", 1)
-        return f"{parts[0]}/{parts[1]}", f"{parts[0]}-{parts[1]}"
-    if "-" in clean and not clean.startswith("-") and not clean.endswith("-"):
-        parts = clean.split("-", 1)
-        # Only treat hyphen as owner-repo if neither part is empty
-        return f"{parts[0]}/{parts[1]}", clean
-    return clean, clean
+    return [normalize_repo_id(repo_id)]
 
 
 def extract_import_specifiers(stmt: str) -> list[str]:
@@ -217,16 +237,35 @@ async def clear_repository_graph(
     repo_id: str,
     database: str | None = None,
     delete_repo_node: bool = False,
+    *,
+    _write=None,
 ) -> int:
     """Safely delete all graph elements belonging strictly to a single repository.
 
-    Uses explicit, bounded queries scoped strictly by `{repo_id: $repo_id}`.
+    Uses explicit, bounded queries scoped strictly by canonical `repo_id`.
     Never uses unbounded variable-length traversals to prevent accidental deletion of unrelated repositories.
     """
-    canonical_id, hyphen_id = normalize_repo_id(repo_id)
-    repo_ids = list({canonical_id, hyphen_id})
+    canonical_id = normalize_repo_id(repo_id)
+    repo_ids = [canonical_id]
     total_deleted = 0
     kwargs = {"database": database} if database else {}
+
+    if delete_repo_node and _write is None:
+        async def delete_transaction(tx):
+            async def write(query, params):
+                return await (await tx.run(query, params)).consume()
+
+            # Serialize the existing manual delete operation with pinned index writes.
+            await write("""
+                MATCH (repo:Repository {id: $repo_id})
+                REMOVE repo.indexed_commit_sha, repo.index_generation
+                """, {"repo_id": canonical_id})
+            return await clear_repository_graph(
+                driver, canonical_id, database, delete_repo_node=True, _write=write,
+            )
+
+        async with driver.session(**kwargs) as session:
+            return await session.execute_write(delete_transaction)
 
     # Scoped deletion statements in dependency order (leaf nodes first)
     deletion_queries = [
@@ -242,11 +281,17 @@ async def clear_repository_graph(
     if delete_repo_node:
         deletion_queries.append("MATCH (r:Repository) WHERE r.id IN $repo_ids DETACH DELETE r")
 
-    async with driver.session(**kwargs) as session:
-        for query in deletion_queries:
-            result = await session.run(query, {"repo_ids": repo_ids})
-            summary = await result.consume()
-            total_deleted += summary.counters.nodes_deleted
+    if _write is None:
+        await _run_write_with_retry(driver, """
+            MATCH (r:Repository {id: $repo_id})
+            REMOVE r.indexed_commit_sha, r.indexed_branch, r.index_generation, r.index_partial
+            """, {"repo_id": canonical_id}, kwargs)
+    for query in deletion_queries:
+        if _write is None:
+            summary = await _run_write_with_retry(driver, query, {"repo_ids": repo_ids}, kwargs)
+        else:
+            summary = await _write(query, {"repo_ids": repo_ids})
+        total_deleted += summary.counters.nodes_deleted
 
     return total_deleted
 
@@ -380,19 +425,67 @@ async def ingest_repository_graph(
     - Re-indexing safety: cleanly deletes existing entities for repo_id if clear_existing is True
     - Strict scope: all nodes tagged with repo_id
     """
-    start_time = time.time()
-    repo_id = str(repo_info.get("repo_id", "")).strip().lower()
-    if not repo_id:
-        raise ValueError("Repository info must contain a valid 'repo_id'")
-
+    repo_id = normalize_repo_id(str(repo_info.get("repo_id", "")))
     kwargs = {"database": database} if database else {}
-
-    # 1. Ensure schema constraints exist
     await ensure_schema_constraints(driver, database)
 
-    # 2. Scoped cleanup of previous repository graph (prevents stale nodes on re-indexing)
+    sha = repo_info.get("indexed_commit_sha")
+    if sha is None:
+        async def write(query, params):
+            return await _run_write_with_retry(driver, query, params, kwargs)
+
+        await write("""
+            MATCH (r:Repository {id: $repo_id})
+            REMOVE r.indexed_commit_sha, r.indexed_branch, r.index_generation, r.index_partial
+            """, {"repo_id": repo_id})
+        return await _ingest_graph(driver, repo_id, repo_info, parsed_files, file_contents, database, clear_existing, write)
+
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or not repo_info.get("default_branch"):
+        raise ValueError("A pinned graph index requires a valid Git commit and branch.")
+    generation = uuid4().hex
+
+    async def index_transaction(tx):
+        async def write(query, params):
+            return await (await tx.run(query, params)).consume()
+
+        # The repository write lock serializes pinned index runs. Provenance and graph data
+        # become visible together when the transaction commits.
+        await write("""
+            MERGE (r:Repository {id: $repo_id})
+            SET r.index_generation = $generation
+            """, {"repo_id": repo_id, "generation": generation})
+        if repo_info.get("allow_replace") is False:
+            existing = await (await tx.run("""
+                MATCH (:Repository {id: $repo_id})-[:CONTAINS]->(:File {repo_id: $repo_id})
+                RETURN true AS present LIMIT 1
+                """, {"repo_id": repo_id})).single()
+            if existing:
+                raise PermissionError("Repository index already exists")
+        summary = await _ingest_graph(
+            driver, repo_id, repo_info, parsed_files, file_contents, database, clear_existing, write,
+        )
+        if clear_existing and summary.files_indexed:
+            await write("""
+                MATCH (r:Repository {id: $repo_id})
+                SET r.indexed_commit_sha = $sha, r.indexed_branch = $branch,
+                    r.index_generation = $generation, r.index_partial = $partial
+                """, {
+                    "repo_id": repo_id, "sha": sha, "branch": repo_info["default_branch"],
+                    "generation": generation, "partial": bool(repo_info.get("index_partial")),
+                })
+            summary.indexed_commit_sha = sha
+            summary.indexed_branch = repo_info["default_branch"]
+            summary.index_partial = bool(repo_info.get("index_partial"))
+        return summary
+
+    async with driver.session(**kwargs) as session:
+        return await session.execute_write(index_transaction)
+
+
+async def _ingest_graph(driver, repo_id, repo_info, parsed_files, file_contents, database, clear_existing, write):
+    start_time = time.time()
     if clear_existing:
-        await clear_repository_graph(driver, repo_id, database, delete_repo_node=False)
+        await clear_repository_graph(driver, repo_id, database, delete_repo_node=False, _write=write)
 
     nodes_created = 0
     relationships_created = 0
@@ -646,211 +739,210 @@ async def ingest_repository_graph(
                 "parent_id": parent_id,
             })
 
-    # 4. Execute Parameterized Batch Merges in Transaction
-    async with driver.session(**kwargs) as session:
-        # Repository Node
-        repo_query = """
-        MERGE (r:Repository {id: $repo_id})
-        SET r.name = $name,
-            r.owner = $owner,
-            r.full_name = $full_name,
-            r.default_branch = $default_branch,
-            r.updated_at = datetime()
+    # 4. Execute Parameterized Sub-Batched Merges with Transient Retry
+    # Repository Node
+    repo_query = """
+    MERGE (r:Repository {id: $repo_id})
+    SET r.name = $name,
+        r.owner = $owner,
+        r.full_name = $full_name,
+        r.default_branch = $default_branch,
+        r.updated_at = datetime()
+    REMOVE r.indexed_commit_sha, r.indexed_branch, r.index_generation, r.index_partial
+    """
+    r_sum = await write(
+        repo_query,
+        {
+            "repo_id": repo_id,
+            "name": repo_info.get("repo_name", repo_id),
+            "owner": repo_info.get("owner", repo_id.split("/")[0]),
+            "full_name": repo_info.get("full_name", repo_id),
+            "default_branch": repo_info.get("default_branch", "main"),
+        },
+    )
+    nodes_created += r_sum.counters.nodes_created
+
+    # Files Batch
+    if files_batch:
+        files_query = """
+        UNWIND $files AS f
+        MERGE (file:File {id: f.id})
+        SET file.repo_id = f.repo_id,
+            file.path = f.path,
+            file.name = f.name,
+            file.language = f.language,
+            file.lines = f.lines,
+            file.size_bytes = f.size_bytes,
+            file.extension = f.extension
+        WITH file, f
+        MATCH (r:Repository {id: f.repo_id})
+        MERGE (r)-[:CONTAINS]->(file)
         """
-        r_res = await session.run(
-            repo_query,
-            {
-                "repo_id": repo_id,
-                "name": repo_info.get("repo_name", repo_id),
-                "owner": repo_info.get("owner", repo_id.split("-")[0]),
-                "full_name": repo_info.get("full_name", repo_id),
-                "default_branch": repo_info.get("default_branch", "main"),
-            },
-        )
-        r_sum = await r_res.consume()
-        nodes_created += r_sum.counters.nodes_created
-
-        # Files Batch
-        if files_batch:
-            files_query = """
-            UNWIND $files AS f
-            MERGE (file:File {id: f.id})
-            SET file.repo_id = f.repo_id,
-                file.path = f.path,
-                file.name = f.name,
-                file.language = f.language,
-                file.lines = f.lines,
-                file.size_bytes = f.size_bytes,
-                file.extension = f.extension
-            WITH file, f
-            MATCH (r:Repository {id: f.repo_id})
-            MERGE (r)-[:CONTAINS]->(file)
-            """
-            res = await session.run(files_query, {"files": files_batch})
-            s = await res.consume()
+        for batch in _iter_batches(files_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(files_query, {"files": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Classes Batch
-        if classes_batch:
-            classes_query = """
-            UNWIND $classes AS c
-            MERGE (cls:Class {id: c.id})
-            SET cls.repo_id = c.repo_id,
-                cls.file_path = c.file_path,
-                cls.name = c.name,
-                cls.signature = c.signature,
-                cls.docstring = c.docstring,
-                cls.start_line = c.start_line,
-                cls.end_line = c.end_line
-            WITH cls, c
-            MATCH (file:File {id: c.file_id})
-            MERGE (file)-[:DEFINES]->(cls)
-            """
-            res = await session.run(classes_query, {"classes": classes_batch})
-            s = await res.consume()
+    # Classes Batch
+    if classes_batch:
+        classes_query = """
+        UNWIND $classes AS c
+        MERGE (cls:Class {id: c.id})
+        SET cls.repo_id = c.repo_id,
+            cls.file_path = c.file_path,
+            cls.name = c.name,
+            cls.signature = c.signature,
+            cls.docstring = c.docstring,
+            cls.start_line = c.start_line,
+            cls.end_line = c.end_line
+        WITH cls, c
+        MATCH (file:File {id: c.file_id})
+        MERGE (file)-[:DEFINES]->(cls)
+        """
+        for batch in _iter_batches(classes_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(classes_query, {"classes": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Methods Batch
-        if methods_batch:
-            methods_query = """
-            UNWIND $methods AS m
-            MERGE (meth:Method {id: m.id})
-            SET meth.repo_id = m.repo_id,
-                meth.file_path = m.file_path,
-                meth.name = m.name,
-                meth.parent_class = m.parent_class,
-                meth.signature = m.signature,
-                meth.docstring = m.docstring,
-                meth.start_line = m.start_line,
-                meth.end_line = m.end_line
-            WITH meth, m
-            MATCH (cls:Class {id: m.class_id})
-            MERGE (cls)-[:DEFINES]->(meth)
-            """
-            res = await session.run(methods_query, {"methods": methods_batch})
-            s = await res.consume()
+    # Methods Batch
+    if methods_batch:
+        methods_query = """
+        UNWIND $methods AS m
+        MERGE (meth:Method {id: m.id})
+        SET meth.repo_id = m.repo_id,
+            meth.file_path = m.file_path,
+            meth.name = m.name,
+            meth.parent_class = m.parent_class,
+            meth.signature = m.signature,
+            meth.docstring = m.docstring,
+            meth.start_line = m.start_line,
+            meth.end_line = m.end_line
+        WITH meth, m
+        MATCH (cls:Class {id: m.class_id})
+        MERGE (cls)-[:DEFINES]->(meth)
+        """
+        for batch in _iter_batches(methods_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(methods_query, {"methods": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Functions Batch
-        if functions_batch:
-            functions_query = """
-            UNWIND $functions AS fn
-            MERGE (func:Function {id: fn.id})
-            SET func.repo_id = fn.repo_id,
-                func.file_path = fn.file_path,
-                func.name = fn.name,
-                func.signature = fn.signature,
-                func.docstring = fn.docstring,
-                func.start_line = fn.start_line,
-                func.end_line = fn.end_line
-            WITH func, fn
-            MATCH (file:File {id: fn.file_id})
-            MERGE (file)-[:DEFINES]->(func)
-            """
-            res = await session.run(functions_query, {"functions": functions_batch})
-            s = await res.consume()
+    # Functions Batch
+    if functions_batch:
+        functions_query = """
+        UNWIND $functions AS fn
+        MERGE (func:Function {id: fn.id})
+        SET func.repo_id = fn.repo_id,
+            func.file_path = fn.file_path,
+            func.name = fn.name,
+            func.signature = fn.signature,
+            func.docstring = fn.docstring,
+            func.start_line = fn.start_line,
+            func.end_line = fn.end_line
+        WITH func, fn
+        MATCH (file:File {id: fn.file_id})
+        MERGE (file)-[:DEFINES]->(func)
+        """
+        for batch in _iter_batches(functions_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(functions_query, {"functions": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Interfaces Batch
-        if interfaces_batch:
-            interfaces_query = """
-            UNWIND $interfaces AS iface
-            MERGE (i:Interface {id: iface.id})
-            SET i.repo_id = iface.repo_id,
-                i.file_path = iface.file_path,
-                i.name = iface.name,
-                i.signature = iface.signature,
-                i.start_line = iface.start_line,
-                i.end_line = iface.end_line
-            WITH i, iface
-            MATCH (file:File {id: iface.file_id})
-            MERGE (file)-[:DEFINES]->(i)
-            """
-            res = await session.run(interfaces_query, {"interfaces": interfaces_batch})
-            s = await res.consume()
+    # Interfaces Batch
+    if interfaces_batch:
+        interfaces_query = """
+        UNWIND $interfaces AS iface
+        MERGE (i:Interface {id: iface.id})
+        SET i.repo_id = iface.repo_id,
+            i.file_path = iface.file_path,
+            i.name = iface.name,
+            i.signature = iface.signature,
+            i.start_line = iface.start_line,
+            i.end_line = iface.end_line
+        WITH i, iface
+        MATCH (file:File {id: iface.file_id})
+        MERGE (file)-[:DEFINES]->(i)
+        """
+        for batch in _iter_batches(interfaces_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(interfaces_query, {"interfaces": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Imports Batch
-        if imports_batch:
-            imports_query = """
-            UNWIND $imports AS imp
-            MERGE (import_node:Import {id: imp.id})
-            SET import_node.repo_id = imp.repo_id,
-                import_node.file_path = imp.file_path,
-                import_node.name = imp.name,
-                import_node.start_line = imp.start_line,
-                import_node.end_line = imp.end_line
-            WITH import_node, imp
-            MATCH (file:File {id: imp.file_id})
-            MERGE (file)-[:IMPORTS]->(import_node)
-            """
-            res = await session.run(imports_query, {"imports": imports_batch})
-            s = await res.consume()
+    # Imports Batch
+    if imports_batch:
+        imports_query = """
+        UNWIND $imports AS imp
+        MERGE (import_node:Import {id: imp.id})
+        SET import_node.repo_id = imp.repo_id,
+            import_node.file_path = imp.file_path,
+            import_node.name = imp.name,
+            import_node.start_line = imp.start_line,
+            import_node.end_line = imp.end_line
+        WITH import_node, imp
+        MATCH (file:File {id: imp.file_id})
+        MERGE (file)-[:IMPORTS]->(import_node)
+        """
+        for batch in _iter_batches(imports_batch, _DEFAULT_ENTITY_BATCH_SIZE):
+            s = await write(imports_query, {"imports": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Code Chunks Batch
-        if chunks_batch:
-            chunks_query = """
-            UNWIND $chunks AS chk
-            MERGE (chunk:CodeChunk {id: chk.id})
-            SET chunk.repo_id = chk.repo_id,
-                chunk.file_path = chk.file_path,
-                chunk.kind = chk.kind,
-                chunk.symbol_name = chk.symbol_name,
-                chunk.start_line = chk.start_line,
-                chunk.end_line = chk.end_line,
-                chunk.content = chk.content,
-                chunk.context = chk.context,
-                chunk.token_count = chk.token_count
-            WITH chunk, chk
-            MATCH (file:File {id: chk.file_id})
-            MERGE (file)-[:HAS_CHUNK]->(chunk)
-            """
-            res = await session.run(chunks_query, {"chunks": chunks_batch})
-            s = await res.consume()
+    # Code Chunks Batch (bounded sub-batches to avoid Neo4j Aura read timeouts on large chunk payloads)
+    if chunks_batch:
+        chunks_query = """
+        UNWIND $chunks AS chk
+        MERGE (chunk:CodeChunk {id: chk.id})
+        SET chunk.repo_id = chk.repo_id,
+            chunk.file_path = chk.file_path,
+            chunk.kind = chk.kind,
+            chunk.symbol_name = chk.symbol_name,
+            chunk.start_line = chk.start_line,
+            chunk.end_line = chk.end_line,
+            chunk.content = chk.content,
+            chunk.context = chk.context,
+            chunk.token_count = chk.token_count
+        WITH chunk, chk
+        MATCH (file:File {id: chk.file_id})
+        MERGE (file)-[:HAS_CHUNK]->(chunk)
+        """
+        for batch in _iter_batches(chunks_batch, _DEFAULT_CHUNK_BATCH_SIZE):
+            s = await write(chunks_query, {"chunks": batch})
             nodes_created += s.counters.nodes_created
             relationships_created += s.counters.relationships_created
 
-        # Reliable CALLS Relationships
-        if calls_batch:
-            calls_query = """
-            UNWIND $calls AS call
-            MATCH (caller {id: call.caller_id})
-            MATCH (callee {id: call.callee_id})
-            MERGE (caller)-[rel:CALLS {line: call.line}]->(callee)
-            """
-            res = await session.run(calls_query, {"calls": calls_batch})
-            s = await res.consume()
+    # Reliable CALLS Relationships
+    if calls_batch:
+        calls_query = """
+        UNWIND $calls AS call
+        MATCH (caller {id: call.caller_id})
+        MATCH (callee {id: call.callee_id})
+        MERGE (caller)-[rel:CALLS {line: call.line}]->(callee)
+        """
+        for batch in _iter_batches(calls_batch, _DEFAULT_EDGE_BATCH_SIZE):
+            s = await write(calls_query, {"calls": batch})
             relationships_created += s.counters.relationships_created
 
-        # Class / Interface INHERITS Relationships
-        if resolved_inherits_batch:
-            inherits_query = """
-            UNWIND $inherits AS inh
-            MATCH (child {id: inh.child_id})
-            MATCH (parent {id: inh.parent_id})
-            MERGE (child)-[rel:INHERITS]->(parent)
-            """
-            res = await session.run(inherits_query, {"inherits": resolved_inherits_batch})
-            s = await res.consume()
+    # Class / Interface INHERITS Relationships
+    if resolved_inherits_batch:
+        inherits_query = """
+        UNWIND $inherits AS inh
+        MATCH (child {id: inh.child_id})
+        MATCH (parent {id: inh.parent_id})
+        MERGE (child)-[rel:INHERITS]->(parent)
+        """
+        for batch in _iter_batches(resolved_inherits_batch, _DEFAULT_EDGE_BATCH_SIZE):
+            s = await write(inherits_query, {"inherits": batch})
             relationships_created += s.counters.relationships_created
 
-        # File-to-File IMPORTS Batch
-        if file_imports_batch:
-            file_imports_query = """
-            UNWIND $file_imports AS fi
-            MATCH (source:File {id: fi.source_id})
-            MATCH (target:File {id: fi.target_id})
-            MERGE (source)-[rel:IMPORTS {line: fi.line}]->(target)
-            """
-            res = await session.run(file_imports_query, {"file_imports": file_imports_batch})
-            s = await res.consume()
+    # File-to-File IMPORTS Batch
+    if file_imports_batch:
+        file_imports_query = """
+        UNWIND $file_imports AS fi
+        MATCH (source:File {id: fi.source_id})
+        MATCH (target:File {id: fi.target_id})
+        MERGE (source)-[rel:IMPORTS {line: fi.line}]->(target)
+        """
+        for batch in _iter_batches(file_imports_batch, _DEFAULT_EDGE_BATCH_SIZE):
+            s = await write(file_imports_query, {"file_imports": batch})
             relationships_created += s.counters.relationships_created
 
     duration_ms = round((time.time() - start_time) * 1000, 2)
@@ -873,8 +965,8 @@ async def ingest_repository_graph(
 
 async def get_graph_stats(driver: AsyncDriver, repo_id: str, database: str | None = None) -> GraphStatsResponse:
     """Fetch aggregated count statistics for a repository's knowledge graph."""
-    clean_id = (repo_id or "").strip().lower()
-    repo_ids = get_candidate_repo_ids(repo_id)
+    clean_id = normalize_repo_id(repo_id)
+    repo_ids = [clean_id]
     kwargs = {"database": database} if database else {}
 
     node_counts: dict[str, int] = {}
@@ -937,8 +1029,8 @@ async def get_graph_elements(
     database: str | None = None,
 ) -> GraphElementsResponse:
     """Fetch nodes and edges for knowledge graph visualization matching the frontend schema."""
-    clean_id = (repo_id or "").strip().lower()
-    repo_ids = get_candidate_repo_ids(repo_id)
+    clean_id = normalize_repo_id(repo_id)
+    repo_ids = [clean_id]
     kwargs = {"database": database} if database else {}
 
     nodes_map: dict[str, GraphNode] = {}

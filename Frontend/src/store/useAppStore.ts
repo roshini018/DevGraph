@@ -7,7 +7,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { ConnectedRepo } from '../types/api';
-import { MOCK_CONNECTED_REPO } from '../mocks/repo';
+import { logoutGithub } from '../api/client';
 
 export interface User {
   id: string;
@@ -88,7 +88,7 @@ export interface AppState {
   setPanelDefaultsForRoute: (pathname: string) => void;
 
   // Reset / Disconnect
-  disconnectGithub: () => void;
+  disconnectGithub: () => Promise<void>;
 }
 
 // Clean up any legacy localStorage entry containing 'varun' so stale browser cache is wiped
@@ -106,13 +106,6 @@ try {
   // Ignore localStorage access restrictions
 }
 
-const DEFAULT_USER: User = {
-  id: 'usr-acme-1',
-  username: 'roshinireddy',
-  name: 'Roshini Reddy',
-  avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=64&h=64&fit=crop&crop=faces',
-};
-
 const DEFAULT_PANEL_STATES: PanelStates = {
   leftOpen: true,
   rightOpen: true,
@@ -123,17 +116,16 @@ const DEFAULT_PANEL_STATES: PanelStates = {
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
-      // Defaults: starts logged in with acme/my-store selected for immediate inspection
-      user: DEFAULT_USER,
-      selectedRepo: MOCK_CONNECTED_REPO,
+      user: null,
+      selectedRepo: null,
 
-      openTabs: ['src/api/orders.py', 'src/services/order_service.py'],
-      activeFile: 'src/api/orders.py',
+      openTabs: [],
+      activeFile: null,
       highlightRange: null,
 
       multiSelection: [],
       graphSelection: null,
-      impactTargets: ['place_order'],
+      impactTargets: [],
 
       conversation: [],
 
@@ -158,6 +150,7 @@ export const useAppStore = create<AppState>()(
             impactTargets: [],
             graphSelection: null,
             multiSelection: [],
+            conversation: [],
           });
         } else {
           set({ selectedRepo: repo });
@@ -303,7 +296,8 @@ export const useAppStore = create<AppState>()(
         }
       },
 
-      disconnectGithub: () => {
+      disconnectGithub: async () => {
+        await logoutGithub();
         set({
           user: null,
           selectedRepo: null,
@@ -311,13 +305,14 @@ export const useAppStore = create<AppState>()(
           activeFile: null,
           multiSelection: [],
           graphSelection: null,
+          conversation: [],
         });
       },
     }),
     {
       name: 'devgraph-app-store',
+      merge: (stored, current) => ({ ...current, ...(stored as Partial<AppState>), user: null }),
       partialize: state => ({
-        user: state.user,
         selectedRepo: state.selectedRepo,
         panelStates: state.panelStates,
         openTabs: state.openTabs,

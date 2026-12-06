@@ -67,51 +67,44 @@ async def query_node_detail(
 
     callers_query = """
     MATCH (caller)-[r:CALLS]->(n)
-    WHERE n.id = $exact_id
+    WHERE n.id = $exact_id AND n.repo_id IN $repo_ids AND caller.repo_id IN $repo_ids
     RETURN caller, labels(caller) AS labels, r.line AS line
     LIMIT 50
     """
 
     callees_query = """
     MATCH (n)-[r:CALLS]->(callee)
-    WHERE n.id = $exact_id
+    WHERE n.id = $exact_id AND n.repo_id IN $repo_ids AND callee.repo_id IN $repo_ids
     RETURN callee, labels(callee) AS labels, r.line AS line
     LIMIT 50
     """
 
     imports_query = """
     MATCH (n)-[r:IMPORTS]->(target)
-    WHERE n.id = $exact_id
+    WHERE n.id = $exact_id AND n.repo_id IN $repo_ids AND target.repo_id IN $repo_ids
     RETURN target, labels(target) AS labels, r.line AS line
     LIMIT 50
     """
 
     imported_by_query = """
     MATCH (source)-[r:IMPORTS]->(n)
-    WHERE n.id = $exact_id
+    WHERE n.id = $exact_id AND n.repo_id IN $repo_ids AND source.repo_id IN $repo_ids
     RETURN source, labels(source) AS labels, r.line AS line
     LIMIT 50
     """
 
     inherits_query = """
     MATCH (n)-[:INHERITS]->(parent)
-    WHERE n.id = $exact_id
+    WHERE n.id = $exact_id AND n.repo_id IN $repo_ids AND parent.repo_id IN $repo_ids
     RETURN parent, labels(parent) AS labels
     LIMIT 20
     """
 
     inherited_by_query = """
     MATCH (child)-[:INHERITS]->(n)
-    WHERE n.id = $exact_id
+    WHERE n.id = $exact_id AND n.repo_id IN $repo_ids AND child.repo_id IN $repo_ids
     RETURN child, labels(child) AS labels
     LIMIT 20
-    """
-
-    chunk_snippet_query = """
-    MATCH (f:File {repo_id: n.repo_id})-[:HAS_CHUNK]->(chk:CodeChunk)
-    WHERE n.id = $exact_id AND chk.symbol_name = n.name
-    RETURN chk.content AS snippet
-    LIMIT 1
     """
 
     async with driver.session(**kwargs) as session:
@@ -126,37 +119,37 @@ async def query_node_detail(
 
         # Fetch callers
         callers: list[dict[str, Any]] = []
-        c_res = await session.run(callers_query, {"exact_id": exact_id})
+        c_res = await session.run(callers_query, {"exact_id": exact_id, "repo_ids": repo_ids})
         async for r in c_res:
             callers.append(_to_graph_node(r["caller"], r["labels"]))
 
         # Fetch callees
         callees: list[dict[str, Any]] = []
-        ce_res = await session.run(callees_query, {"exact_id": exact_id})
+        ce_res = await session.run(callees_query, {"exact_id": exact_id, "repo_ids": repo_ids})
         async for r in ce_res:
             callees.append(_to_graph_node(r["callee"], r["labels"]))
 
         # Fetch imports
         imports: list[dict[str, Any]] = []
-        imp_res = await session.run(imports_query, {"exact_id": exact_id})
+        imp_res = await session.run(imports_query, {"exact_id": exact_id, "repo_ids": repo_ids})
         async for r in imp_res:
             imports.append(_to_graph_node(r["target"], r["labels"]))
 
         # Fetch imported_by
         imported_by: list[dict[str, Any]] = []
-        impb_res = await session.run(imported_by_query, {"exact_id": exact_id})
+        impb_res = await session.run(imported_by_query, {"exact_id": exact_id, "repo_ids": repo_ids})
         async for r in impb_res:
             imported_by.append(_to_graph_node(r["source"], r["labels"]))
 
         # Fetch inherits
         inherits: list[dict[str, Any]] = []
-        inh_res = await session.run(inherits_query, {"exact_id": exact_id})
+        inh_res = await session.run(inherits_query, {"exact_id": exact_id, "repo_ids": repo_ids})
         async for r in inh_res:
             inherits.append(_to_graph_node(r["parent"], r["labels"]))
 
         # Fetch inherited_by
         inherited_by: list[dict[str, Any]] = []
-        inhb_res = await session.run(inherited_by_query, {"exact_id": exact_id})
+        inhb_res = await session.run(inherited_by_query, {"exact_id": exact_id, "repo_ids": repo_ids})
         async for r in inhb_res:
             inherited_by.append(_to_graph_node(r["child"], r["labels"]))
 
@@ -166,13 +159,15 @@ async def query_node_detail(
             snip_res = await session.run(
                 """
                 MATCH (chk:CodeChunk)
-                WHERE chk.chunk_id STARTS WITH $exact_id OR (chk.file_path = $path AND chk.symbol_name = $name)
+                WHERE chk.repo_id IN $repo_ids AND chk.file_path = $path AND chk.symbol_name = $name
+                ORDER BY abs(chk.start_line - $line), chk.id
                 RETURN chk.content AS snippet
                 LIMIT 1
                 """,
                 {
-                    "exact_id": exact_id,
-                    "path": n_node.get("file_path", ""),
+                    "repo_ids": repo_ids,
+                    "line": n_node.get("start_line", 1),
+                    "path": n_node.get("file_path") or n_node.get("path", ""),
                     "name": n_node.get("name", ""),
                 },
             )
@@ -211,6 +206,7 @@ async def query_connection(
     MATCH (target)
     WHERE target.repo_id IN $repo_ids AND (target.id = $target OR target.id ENDS WITH $target OR target.name = $target)
     MATCH p = shortestPath((source)-[*..6]-(target))
+    WHERE all(node IN nodes(p) WHERE node.repo_id IN $repo_ids)
     RETURN [n in nodes(p) | {id: n.id, name: n.name, path: coalesce(n.path, n.file_path, ''), labels: labels(n)}] AS path_nodes,
            [r in relationships(p) | {source: startNode(r).id, target: endNode(r).id, kind: toLower(type(r)), line: coalesce(r.line, 0)}] AS path_edges
     LIMIT 1
@@ -275,7 +271,7 @@ async def query_impact(
         OR any(t IN $target_ids WHERE target.id ENDS WITH (":" + t) OR target.id ENDS WITH ("/" + t))
       )
     MATCH p = (dependent)-[:CALLS|IMPORTS|DEFINES|INHERITS*1..{bounded_depth}]-(target)
-    WHERE dependent.repo_id IN $repo_ids AND dependent.id <> target.id
+    WHERE dependent.id <> target.id AND all(node IN nodes(p) WHERE node.repo_id IN $repo_ids)
     RETURN dependent.id AS node_id,
            length(p) AS distance,
            [n in nodes(p) | n.id] AS path_nodes

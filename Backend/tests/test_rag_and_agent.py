@@ -52,6 +52,40 @@ class TestVectorStore:
         for v in vectors:
             assert len(v) == 384
 
+    def test_create_qdrant_client_configures_resilience(self, monkeypatch):
+        """create_qdrant_client should disable noisy startup version check and set 30s timeout."""
+        import warnings
+        import app.vector_store as _vs
+
+        captured = {}
+
+        def _fake_qdrant_client(**kwargs):
+            captured.update(kwargs)
+            return object()
+
+        monkeypatch.setattr(_vs, "AsyncQdrantClient", _fake_qdrant_client)
+        _vs.create_qdrant_client("https://example.cloud.qdrant.io", "secret-key")
+
+        assert captured["url"] == "https://example.cloud.qdrant.io"
+        assert captured["api_key"] == "secret-key"
+        assert captured["timeout"] == 30
+        assert captured["check_compatibility"] is False
+
+    def test_create_qdrant_client_emits_no_version_warning(self):
+        """Real client construction with check_compatibility=False makes no startup probe."""
+        import warnings
+        from app.vector_store import create_qdrant_client
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            client = create_qdrant_client("http://localhost:6333", "test-key")
+            asyncio.run(client.close())
+
+        compat_warnings = [
+            w for w in caught if "server version" in str(w.message).lower()
+        ]
+        assert compat_warnings == []
+
 
 class TestBM25Index:
     def test_code_tokenizer_camel_and_snake_case(self):
@@ -62,8 +96,12 @@ class TestBM25Index:
         assert "by" in tokens
         assert "id" in tokens
 
-    def test_bm25_build_search_and_clear(self):
-        repo_id = "test-bm25-repo"
+    def test_bm25_build_search_and_clear(self, monkeypatch, tmp_path):
+        import app.bm25_index as bm25_mod
+        monkeypatch.setattr(bm25_mod, "DATA_DIR", tmp_path)
+        bm25_mod._BM25_REGISTRY.clear()
+
+        repo_id = "test/bm25-repo"
         chunks = [
             CodeChunk(
                 chunk_id="c1",
@@ -161,13 +199,13 @@ class TestHybridRAG:
 
 class TestAgentPipeline:
     def test_agent_planning(self):
-        state = AgentState(question="How does order checkout work and what does it call?", repo_id="test-repo")
+        state = AgentState(question="How does order checkout work and what does it call?", repo_id="test/repo")
         _plan(state)
         assert "semantic_search" in state.plan
         assert "graph_traversal" in state.plan
 
     def test_agent_generate_and_verify_fallback(self):
-        state = AgentState(question="Explain the payment processor", repo_id="test-repo")
+        state = AgentState(question="Explain the payment processor", repo_id="test/repo")
         state.chunks = [
             {
                 "chunk_id": "chk_pay_1",
@@ -194,7 +232,7 @@ class TestAgentPipeline:
         assert state.citations[0]["file_path"] == "services/payment.py"
 
     def test_agent_handles_empty_retrieval_truthfully(self):
-        state = AgentState(question="Where is the non existent thing?", repo_id="test-repo")
+        state = AgentState(question="Where is the non existent thing?", repo_id="test/repo")
         state.chunks = []
         state.graph_context = []
 

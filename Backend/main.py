@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 from contextlib import asynccontextmanager
@@ -5,18 +6,21 @@ import re
 import secrets, time, hmac, hashlib, urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from app.config import configure_tls, get_settings
+from app.graph import create_neo4j_driver, get_graph_stats
+from app.repo_id import normalize_repo_id
 from app.routes.graph import graph_router
 from app.routes.parse import parse_router
+from app.vector_store import create_qdrant_client
 from fastapi import FastAPI, Request, Response, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, FileResponse
+from fastapi.responses import JSONResponse, RedirectResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
-from neo4j import AsyncGraphDatabase
 from pydantic import BaseModel
-from qdrant_client import AsyncQdrantClient
+from neo4j.exceptions import DriverError, Neo4jError, ServiceUnavailable, SessionExpired
 
 import json
 import logging
@@ -39,8 +43,14 @@ def _save_repos_to_disk() -> None:
         _DATA_DIR.mkdir(parents=True, exist_ok=True)
         save_dict = {}
         for k, v in _PUBLIC_REPOS.items():
-            if "/" in k or k == v.get("repo_id"):
-                save_dict[k] = v
+            if not isinstance(v, dict):
+                continue
+            raw_id = v.get("repo_id") or v.get("full_name") or k
+            try:
+                canonical_id = normalize_repo_id(str(raw_id))
+            except ValueError:
+                continue
+            save_dict[canonical_id] = {**v, "repo_id": canonical_id}
         with open(_REPOS_FILE, "w", encoding="utf-8") as f:
             json.dump(save_dict, f, indent=2)
     except Exception as exc:
@@ -54,13 +64,14 @@ def _load_repos_from_disk() -> None:
                 loaded = json.load(f)
                 if isinstance(loaded, dict):
                     for k, v in loaded.items():
-                        _PUBLIC_REPOS[k] = v
-                        if "full_name" in v:
-                            _PUBLIC_REPOS[v["full_name"].lower()] = v
-                        if "repo_id" in v:
-                            _PUBLIC_REPOS[str(v["repo_id"]).lower()] = v
-                        if "repo_name" in v:
-                            _PUBLIC_REPOS[v["repo_name"].lower()] = v
+                        if not isinstance(v, dict):
+                            continue
+                        raw_id = v.get("full_name") or v.get("repo_id") or k
+                        try:
+                            canonical_id = normalize_repo_id(str(raw_id))
+                        except ValueError:
+                            continue
+                        _PUBLIC_REPOS[canonical_id] = {**v, "repo_id": canonical_id}
     except Exception as exc:
         _logger.warning("Failed to load repos from disk: %s", exc)
 
@@ -69,9 +80,15 @@ def _get_unique_repos() -> list[dict]:
     seen = set()
     unique = []
     for info in _PUBLIC_REPOS.values():
-        fn = info.get("full_name") or info.get("repo_id")
-        if fn and fn.lower() not in seen:
-            seen.add(fn.lower())
+        raw_id = info.get("repo_id") or info.get("full_name")
+        if not raw_id:
+            continue
+        try:
+            canonical_id = normalize_repo_id(str(raw_id))
+        except ValueError:
+            continue
+        if canonical_id not in seen:
+            seen.add(canonical_id)
             unique.append(info)
     return unique
 
@@ -99,17 +116,15 @@ async def lifespan(app: FastAPI):
     print("NEO4J_URI loaded:", bool(settings.NEO4J_URI))
     print("QDRANT_URL loaded:", bool(settings.QDRANT_URL))
 
-    app.state.neo4j = AsyncGraphDatabase.driver(
+    app.state.neo4j = create_neo4j_driver(
         settings.NEO4J_URI,
-        auth=(
-            settings.NEO4J_USERNAME,
-            settings.NEO4J_PASSWORD.get_secret_value(),
-        ),
+        settings.NEO4J_USERNAME,
+        settings.NEO4J_PASSWORD.get_secret_value(),
     )
 
-    app.state.qdrant = AsyncQdrantClient(
-        url=settings.QDRANT_URL,
-        api_key=settings.QDRANT_API_KEY.get_secret_value(),
+    app.state.qdrant = create_qdrant_client(
+        settings.QDRANT_URL,
+        settings.QDRANT_API_KEY.get_secret_value(),
     )
 
     yield
@@ -122,6 +137,12 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="DevGraph API", lifespan=lifespan)
 app.include_router(parse_router)
 app.include_router(graph_router)
+
+@app.exception_handler(ServiceUnavailable)
+@app.exception_handler(SessionExpired)
+async def graph_unavailable(request: Request, exc: Exception):
+    return JSONResponse(status_code=503, content={"detail": "The Neo4j graph is temporarily unavailable."})
+
 
 # Configure CORS using origins defined in Settings
 settings = get_settings()
@@ -652,7 +673,7 @@ async def api_list_repos(request: Request):
     if not sess:
         return [
             {
-                "id": info.get("full_name", info["repo_id"]),
+                "id": info["repo_id"],
                 "name": info["repo_name"],
                 "full_name": info["full_name"],
                 "owner": info.get("owner") or info["full_name"].split("/")[0],
@@ -660,11 +681,15 @@ async def api_list_repos(request: Request):
                 "description": "",
                 "language": info.get("language", "Unknown"),
                 "stargazers_count": 0,
+                "file_count": info.get("file_count", 0),
+                "symbol_count": info.get("symbol_count", 0),
+                "edge_count": info.get("edge_count", 0),
                 "updated_at": info.get("updated_at", datetime.now(timezone.utc).isoformat()),
                 "default_branch": info.get("default_branch", "main"),
                 "html_url": f"https://github.com/{info['full_name']}",
             }
             for info in _get_unique_repos()
+            if info.get("private") is False
         ]
 
     token = sess["access_token"]
@@ -687,8 +712,16 @@ async def api_list_repos(request: Request):
                         "page": page,
                     },
                 )
+                if repos_resp.status_code == 401:
+                    raise HTTPException(401, "The GitHub session expired. Connect GitHub again.")
+                if repos_resp.status_code == 429 or (
+                    repos_resp.status_code == 403 and repos_resp.headers.get("x-ratelimit-remaining") == "0"
+                ):
+                    raise HTTPException(429, "GitHub rate limit reached while listing repositories.")
+                if repos_resp.status_code == 403:
+                    raise HTTPException(403, "GitHub denied access to the repository list.")
                 if repos_resp.status_code != 200:
-                    break
+                    raise HTTPException(502, "GitHub could not list repositories.")
                 page_data = repos_resp.json()
                 if not page_data or not isinstance(page_data, list):
                     break
@@ -696,11 +729,10 @@ async def api_list_repos(request: Request):
                 if len(page_data) < 100:
                     break
                 page += 1
-    except Exception:
-        pass
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(502, "Unable to load the repository list from GitHub.") from None
 
-    # Cache all accessible user repositories so tree/file/status endpoints can
-    # resolve any identifier (full_name, name, numeric id, slug) without failing.
+    # Cache all accessible user repositories using canonical owner/repo key only.
     for r in all_repos:
         if isinstance(r, dict):
             owner_login = (
@@ -710,26 +742,21 @@ async def api_list_repos(request: Request):
             )
             r_name = r.get("name", "")
             r_full_name = r.get("full_name", f"{owner_login}/{r_name}")
-            r_id = str(r.get("id", ""))
+            try:
+                canonical_id = normalize_repo_id(r_full_name)
+            except ValueError:
+                continue
             r_branch = r.get("default_branch", "main")
             repo_entry = {
-                "repo_id": r_full_name.lower(),
+                "repo_id": canonical_id,
                 "repo_name": r_name,
                 "full_name": r_full_name,
                 "owner": owner_login,
                 "repo": r_name,
                 "default_branch": r_branch,
-                "private": r.get("private", False),
-                "state": "ready",
-                "stage": f"Repository '{r_full_name}' is connected and ready.",
-                "progress": 100,
+                "private": r.get("private") is not False or r.get("visibility", "public") != "public",
             }
-            _PUBLIC_REPOS[r_full_name.lower()] = repo_entry
-            _PUBLIC_REPOS[r_name.lower()] = repo_entry
-            if r_id:
-                _PUBLIC_REPOS[r_id] = repo_entry
-            if owner_login:
-                _PUBLIC_REPOS[f"{owner_login}-{r_name}".lower()] = repo_entry
+            _PUBLIC_REPOS[canonical_id] = {**_PUBLIC_REPOS.get(canonical_id, {}), **repo_entry}
 
     return [
         {
@@ -748,6 +775,9 @@ async def api_list_repos(request: Request):
             "updated_at": r.get("updated_at", ""),
             "default_branch": r.get("default_branch", "main"),
             "html_url": r.get("html_url", ""),
+            "file_count": _PUBLIC_REPOS.get(r["full_name"].lower(), {}).get("file_count", 0),
+            "symbol_count": _PUBLIC_REPOS.get(r["full_name"].lower(), {}).get("symbol_count", 0),
+            "edge_count": _PUBLIC_REPOS.get(r["full_name"].lower(), {}).get("edge_count", 0),
             "permissions": r.get("permissions", {}),
         }
         for r in all_repos
@@ -766,13 +796,11 @@ class _PublicRepoBody(BaseModel):
 
 
 @app.post("/api/repos/public")
-async def api_repos_public(body: _PublicRepoBody):
+async def api_repos_public(body: _PublicRepoBody, request: Request):
     """Validate a public GitHub repository and accept it for future ingestion.
 
     Verifies the repository exists and is public by calling the GitHub API.
-    Returns a truthful status: the repository metadata is confirmed but
-    code parsing, graph building, and vector indexing are **not yet
-    implemented** — the ``state`` field reflects this honestly.
+    Registration and graph indexing are separate operations.
     """
     owner, repo = _parse_github_url(body.url)
 
@@ -782,7 +810,7 @@ async def api_repos_public(body: _PublicRepoBody):
         async with httpx.AsyncClient(timeout=10.0) as http:
             gh_resp = await http.get(
                 api_url,
-                headers={"Accept": "application/vnd.github.v3+json"},
+                headers=_get_github_headers(),
             )
     except httpx.TimeoutException:
         raise HTTPException(status_code=502, detail="GitHub API request timed out")
@@ -810,7 +838,7 @@ async def api_repos_public(body: _PublicRepoBody):
     except Exception:
         raise HTTPException(status_code=502, detail="Malformed response from GitHub API")
 
-    if meta.get("private"):
+    if meta.get("private") or meta.get("visibility", "public") != "public":
         raise HTTPException(
             status_code=400,
             detail=(
@@ -819,8 +847,7 @@ async def api_repos_public(body: _PublicRepoBody):
             ),
         )
 
-    repo_id = f"{owner}-{repo}".lower()
-    repo_id = re.sub(r"[^a-z0-9_-]", "-", repo_id)
+    repo_id = normalize_repo_id(f"{owner}/{repo}")
     now = datetime.now(timezone.utc).isoformat()
 
     repo_data = {
@@ -830,10 +857,7 @@ async def api_repos_public(body: _PublicRepoBody):
         "default_branch": meta.get("default_branch", "main"),
         "language": meta.get("language") or "Unknown",
         "state": "pending",
-        "stage": (
-            "Repository validated. Code parsing, graph building, and "
-            "vector indexing are not yet implemented."
-        ),
+        "stage": "Repository connected. Index its code from the Graph workspace.",
         "progress": 0,
         "files_total": 0,
         "files_done": 0,
@@ -842,17 +866,42 @@ async def api_repos_public(body: _PublicRepoBody):
         "error": None,
         "updated_at": now,
     }
+    driver = getattr(request.app.state, "neo4j", None)
+    indexed = {}
+    if driver is not None:
+        try:
+            async with asyncio.timeout(2):
+                stats = await get_graph_stats(driver, repo_id, database=get_settings().NEO4J_DATABASE)
+            if stats.files_count:
+                indexed = {
+                    "state": "ready",
+                    "stage": f"Knowledge graph indexed ({stats.files_count} files).",
+                    "progress": 100,
+                    "files_total": stats.files_count,
+                    "files_done": stats.files_count,
+                    "file_count": stats.files_count,
+                    "symbol_count": stats.total_symbols,
+                    "symbols_count": stats.total_symbols,
+                    "edge_count": stats.relationships_count,
+                    "edges_count": stats.relationships_count,
+                    "updated_at": now,
+                }
+        except (DriverError, Neo4jError, OSError, TimeoutError):
+            _logger.info("Could not check the graph during public repository registration")
     _PUBLIC_REPOS[repo_id] = {
+        **_PUBLIC_REPOS.get(repo_id, {}),
+        "private": False,
+        "language": meta.get("language") or "Unknown",
         "repo_id": repo_id,
         "repo_name": repo,
         "full_name": f"{owner}/{repo}",
         "owner": owner,
         "repo": repo,
         "default_branch": meta.get("default_branch", "main"),
+        **indexed,
     }
-    _PUBLIC_REPOS[f"{owner}/{repo}".lower()] = _PUBLIC_REPOS[repo_id]
     _save_repos_to_disk()
-    return repo_data
+    return {**repo_data, **indexed}
 
 
 class _ConnectRepoBody(BaseModel):
@@ -870,17 +919,15 @@ async def api_repos_connect(body: _ConnectRepoBody, request: Request):
     if not raw_target:
         raise HTTPException(status_code=400, detail="Missing repo_id or url in request.")
 
-    if raw_target.startswith("http://") or raw_target.startswith("https://"):
+    if raw_target.startswith(("http://", "https://")):
         owner, repo = _parse_github_url(raw_target)
-        try:
-            owner, repo, default_branch = await _resolve_public_repo(f"{owner}/{repo}", token, sess)
-        except Exception:
-            default_branch = "main"
-    else:
-        owner, repo, default_branch = await _resolve_public_repo(raw_target, token, sess)
+        raw_target = f"{owner}/{repo}"
+    key, metadata, _ = await _require_repository_access(raw_target, request)
+    owner, repo = metadata.get("full_name", key).split("/", 1)
+    default_branch = _metadata_branch(metadata)
 
     full_name = f"{owner}/{repo}"
-    clean_id = full_name.lower()
+    clean_id = normalize_repo_id(full_name)
     now = datetime.now(timezone.utc).isoformat()
 
     driver = getattr(request.app.state, "neo4j", None)
@@ -901,6 +948,7 @@ async def api_repos_connect(body: _ConnectRepoBody, request: Request):
     stage = f"Repository {full_name} indexed ({files_cnt} files)" if files_cnt > 0 else f"Repository {full_name} connected"
 
     repo_data = {
+        "private": metadata.get("private") is not False or metadata.get("visibility", "public") != "public",
         "repo_id": clean_id,
         "repo_name": repo,
         "full_name": full_name,
@@ -921,12 +969,11 @@ async def api_repos_connect(body: _ConnectRepoBody, request: Request):
     }
 
     _PUBLIC_REPOS[clean_id] = repo_data
-    _PUBLIC_REPOS[f"{owner}-{repo}".lower()] = repo_data
-    _PUBLIC_REPOS[repo.lower()] = repo_data
     _save_repos_to_disk()
 
     return {
-        "id": full_name,
+        "id": clean_id,
+        "repo_id": clean_id,
         "repo_name": repo,
         "full_name": full_name,
         "branch": default_branch,
@@ -1011,102 +1058,88 @@ def _get_github_headers(token: str | None = None) -> dict[str, str]:
     return headers
 
 
+async def _require_repository_access(repo_id: str, request: Request) -> tuple[str, dict, bool]:
+    """Check GitHub access before exposing stored repository code or metadata."""
+    from app.pull_requests import GitHubPullRequests
+
+    try:
+        key = normalize_repo_id(repo_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    checked = getattr(request.state, "repository_access", None)
+    if checked and checked[0] == key:
+        return checked
+    session = _get_session_from_request(request)
+    token = session.get("access_token") if session else None
+    async with httpx.AsyncClient(
+        base_url="https://api.github.com", headers=_get_github_headers(token),
+        timeout=10.0, follow_redirects=False,
+    ) as http:
+        github = GitHubPullRequests(http, key, signed_in=bool(token))
+        try:
+            metadata = await github.authorize()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise HTTPException(502, "GitHub returned invalid repository access data.") from None
+    checked = (key, metadata, bool(token))
+    request.state.repository_access = checked
+    return checked
+
+
+def _can_manage_index(metadata: dict, signed_in: bool) -> bool:
+    return signed_in and (metadata.get("permissions") or {}).get("admin") is True
+
+
+def _metadata_branch(metadata: dict) -> str:
+    return metadata.get("default_branch") or "main"
+
+
 async def _resolve_public_repo(
     repo_id: str, access_token: str | None = None, session: dict | None = None
 ) -> tuple[str, str, str]:
-    """Resolve repo_id to (owner, repo, default_branch).
+    """Resolve canonical repo_id ('owner/repo') to (owner, repo, default_branch).
 
-    Checks in-memory registry _PUBLIC_REPOS first.
-    If not cached, attempts resolution via GitHub API.
-    If access_token is provided, uses it for private repo authorization.
-    Can resolve:
-      - 'owner/repo' (slug)
-      - 'owner__repo' or 'owner-repo'
-      - bare 'repo_name' (if in cache or belonging to authenticated user)
-      - numeric repo id (if in cache or resolved via GitHub API)
+    Strictly requires canonical 'owner/repo' format (case-insensitive) and rejects
+    bare names or ambiguous hyphenated/underscore forms. Checks in-memory registry
+    _PUBLIC_REPOS first, otherwise fetches metadata from the GitHub API.
     """
-    unquoted = urllib.parse.unquote(repo_id).strip()
-    clean_id = unquoted.lower()
-    raw_lower = repo_id.strip().lower()
+    try:
+        canonical_id = normalize_repo_id(repo_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    if clean_id in _PUBLIC_REPOS:
-        info = _PUBLIC_REPOS[clean_id]
-        return info["owner"], info["repo"], info.get("default_branch", "main")
-    if raw_lower in _PUBLIC_REPOS:
-        info = _PUBLIC_REPOS[raw_lower]
+    if canonical_id in _PUBLIC_REPOS:
+        info = _PUBLIC_REPOS[canonical_id]
         return info["owner"], info["repo"], info.get("default_branch", "main")
 
-    # Check any registered repos where repo_id, full_name, repo_name, or repo matches
-    for info in _PUBLIC_REPOS.values():
-        match_targets = {
-            str(info.get("repo_id", "")).lower(),
-            info.get("full_name", "").lower(),
-            info.get("repo_name", "").lower(),
-            info.get("repo", "").lower(),
-        }
-        if clean_id in match_targets or raw_lower in match_targets:
-            return info["owner"], info["repo"], info.get("default_branch", "main")
-
-    candidates: list[tuple[str, str]] = []
-    if "/" in clean_id:
-        owner, repo = clean_id.split("/", 1)
-        candidates.append((owner, repo))
-    elif "__" in clean_id:
-        owner, repo = clean_id.split("__", 1)
-        candidates.append((owner, repo))
-    elif session and session.get("user", {}).get("username"):
-        owner = session["user"]["username"]
-        candidates.append((owner, repo_id.strip()))
-        if "-" in clean_id:
-            parts = clean_id.split("-")
-            for i in range(1, len(parts)):
-                candidates.append(("-".join(parts[:i]), "-".join(parts[i:])))
-    elif "-" in clean_id:
-        parts = clean_id.split("-")
-        for i in range(1, len(parts)):
-            candidates.append(("-".join(parts[:i]), "-".join(parts[i:])))
-    elif clean_id.isdigit() and access_token:
-        pass
-    else:
-        raise HTTPException(status_code=404, detail=f"Repository '{repo_id}' not found.")
-
+    owner, repo = canonical_id.split("/", 1)
     req_headers = _get_github_headers(access_token)
+    api_url = f"{_GITHUB_PUBLIC_REPO_URL}/{owner}/{repo}"
     meta = None
     last_status = 404
-    owner, repo = "", ""
 
-    if clean_id.isdigit() and access_token:
-        api_url = f"https://api.github.com/repositories/{clean_id}"
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as http:
-                resp = await http.get(api_url, headers=req_headers)
-                last_status = resp.status_code
-                if resp.status_code == 200:
-                    meta = resp.json()
-        except Exception:
-            pass
-    else:
-        for c_owner, c_repo in candidates:
-            api_url = f"{_GITHUB_PUBLIC_REPO_URL}/{c_owner}/{c_repo}"
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as http:
-                    resp = await http.get(api_url, headers=req_headers)
-                    last_status = resp.status_code
-                    if resp.status_code == 200:
-                        meta = resp.json()
-                        owner, repo = c_owner, c_repo
-                        break
-                    elif resp.status_code == 403:
-                        raise HTTPException(status_code=502, detail="GitHub API rate limit exceeded. Please try again later.")
-            except httpx.TimeoutException:
-                raise HTTPException(status_code=502, detail="GitHub API request timed out")
-            except httpx.RequestError:
-                raise HTTPException(status_code=502, detail="Could not reach GitHub API")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as http:
+            resp = await http.get(api_url, headers=req_headers)
+            last_status = resp.status_code
+            if resp.status_code == 200:
+                meta = resp.json()
+            elif resp.status_code == 403:
+                raise HTTPException(
+                    status_code=502,
+                    detail="GitHub API rate limit exceeded. Please try again later.",
+                )
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=502, detail="GitHub API request timed out")
+    except httpx.RequestError:
+        raise HTTPException(status_code=502, detail="Could not reach GitHub API")
 
     if not meta:
         if last_status == 403:
-            raise HTTPException(status_code=502, detail="GitHub API rate limit exceeded. Please try again later.")
-        raise HTTPException(status_code=404, detail=f"Repository '{repo_id}' not found on GitHub.")
+            raise HTTPException(
+                status_code=502,
+                detail="GitHub API rate limit exceeded. Please try again later.",
+            )
+        raise HTTPException(status_code=404, detail=f"Repository '{canonical_id}' not found on GitHub.")
 
     if meta.get("private") and not access_token:
         raise HTTPException(status_code=400, detail="Private repositories require GitHub OAuth connection.")
@@ -1114,28 +1147,20 @@ async def _resolve_public_repo(
     owner = meta.get("owner", {}).get("login", owner) if isinstance(meta.get("owner"), dict) else owner
     repo = meta.get("name", repo)
     default_branch = meta.get("default_branch", "main")
-    existing = (
-        _PUBLIC_REPOS.get(clean_id)
-        or _PUBLIC_REPOS.get(raw_lower)
-        or _PUBLIC_REPOS.get(f"{owner}/{repo}".lower())
-        or _PUBLIC_REPOS.get(f"{owner}-{repo}".lower())
-        or _PUBLIC_REPOS.get(repo.lower())
-        or {}
-    )
+    resolved_id = normalize_repo_id(f"{owner}/{repo}")
+    existing = _PUBLIC_REPOS.get(resolved_id) or _PUBLIC_REPOS.get(canonical_id) or {}
     repo_data = {
         **existing,
-        "repo_id": clean_id,
+        "repo_id": resolved_id,
         "repo_name": repo,
         "full_name": f"{owner}/{repo}",
         "owner": owner,
         "repo": repo,
         "default_branch": default_branch,
     }
-    _PUBLIC_REPOS[clean_id] = repo_data
-    _PUBLIC_REPOS[raw_lower] = repo_data
-    _PUBLIC_REPOS[f"{owner}/{repo}".lower()] = repo_data
-    _PUBLIC_REPOS[f"{owner}-{repo}".lower()] = repo_data
-    _PUBLIC_REPOS[repo.lower()] = repo_data
+    _PUBLIC_REPOS[resolved_id] = repo_data
+    if canonical_id != resolved_id:
+        _PUBLIC_REPOS[canonical_id] = repo_data
     _save_repos_to_disk()
     return owner, repo, default_branch
 
@@ -1147,6 +1172,7 @@ async def api_repos_tree(repo_id: str, request: Request):
     Uses GitHub's public Git Trees API (recursive).
     Constructs a hierarchical TreeNode directory tree.
     """
+    await _require_repository_access(repo_id, request)
     sess = _get_session_from_request(request)
     token = sess["access_token"] if sess else None
     owner, repo, default_branch = await _resolve_public_repo(repo_id, token, sess)
@@ -1261,20 +1287,18 @@ async def api_repos_tree(repo_id: str, request: Request):
 @app.get("/api/repos/{repo_id:path}/status")
 async def api_repos_status(repo_id: str, request: Request):
     """Get indexing/connection status of a repository."""
-    unquoted = urllib.parse.unquote(repo_id).strip()
+    try:
+        clean_id = normalize_repo_id(repo_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    await _require_repository_access(repo_id, request)
     sess = _get_session_from_request(request)
     token = sess["access_token"] if sess else None
-    owner, repo, default_branch = await _resolve_public_repo(unquoted, token, sess)
+    owner, repo, default_branch = await _resolve_public_repo(clean_id, token, sess)
 
-    clean_id = unquoted.lower()
-    raw_lower = repo_id.strip().lower()
-    cached = (
-        _PUBLIC_REPOS.get(clean_id)
-        or _PUBLIC_REPOS.get(raw_lower)
-        or _PUBLIC_REPOS.get(f"{owner}/{repo}".lower())
-        or _PUBLIC_REPOS.get(f"{owner}-{repo}".lower())
-        or _PUBLIC_REPOS.get(repo.lower())
-    )
+    canonical_full = normalize_repo_id(f"{owner}/{repo}")
+    cached = _PUBLIC_REPOS.get(canonical_full) or _PUBLIC_REPOS.get(clean_id)
 
     if cached and cached.get("state") == "ready":
         return {
@@ -1324,9 +1348,9 @@ async def api_repos_status(repo_id: str, request: Request):
         }
 
     return {
-        "state": "ready",
-        "stage": f"Repository '{owner}/{repo}' is connected and ready.",
-        "progress": 100,
+        "state": "pending",
+        "stage": f"Repository '{owner}/{repo}' is connected and awaiting indexing.",
+        "progress": 0,
         "files_total": cached.get("files_total", 0) if cached else 0,
         "files_done": cached.get("files_done", 0) if cached else 0,
         "error": None,
@@ -1338,6 +1362,8 @@ async def _fetch_repo_file_content(
     repo_id: str,
     path: str,
     request: Request,
+    *,
+    ref: str | None = None,
 ) -> tuple[str, str, int, str]:
     """Fetch raw text file content from a public or authorized private repository.
 
@@ -1362,7 +1388,9 @@ async def _fetch_repo_file_content(
     owner, repo, default_branch = await _resolve_public_repo(repo_id, token, sess)
     language = _detect_language(clean_path)
 
-    content_url = f"{_GITHUB_PUBLIC_REPO_URL}/{owner}/{repo}/contents/{clean_path}"
+    encoded_path = quote(clean_path, safe="/")
+    revision = ref or default_branch
+    content_url = f"{_GITHUB_PUBLIC_REPO_URL}/{owner}/{repo}/contents/{encoded_path}"
     req_headers = _get_github_headers(token)
 
     resp = None
@@ -1370,7 +1398,7 @@ async def _fetch_repo_file_content(
         async with httpx.AsyncClient(timeout=15.0) as http:
             resp = await http.get(
                 content_url,
-                params={"ref": default_branch},
+                params={"ref": revision},
                 headers=req_headers,
             )
     except (httpx.TimeoutException, httpx.RequestError):
@@ -1378,7 +1406,7 @@ async def _fetch_repo_file_content(
 
     # If rate-limited (HTTP 403) or network failure on public repo, fall back to raw.githubusercontent.com
     if (resp is None or resp.status_code == 403) and not token:
-        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{default_branch}/{clean_path}"
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{quote(revision, safe='')}/{encoded_path}"
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as http:
                 raw_resp = await http.get(raw_url)
@@ -1471,6 +1499,7 @@ async def api_repos_file(
     Validates path, checks for oversized or binary files, and retrieves
     clean text content via GitHub's public API. Never executes fetched code.
     """
+    await _require_repository_access(repo_id, request)
     clean_path, text_content, file_size, language = await _fetch_repo_file_content(
         repo_id, path, request
     )

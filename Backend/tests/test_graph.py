@@ -88,6 +88,7 @@ function execute() {
 # 2. Mock Graph API Routes Tests
 # ===========================================================================
 
+@pytest.mark.usefixtures("grant_mock_repository_access")
 class TestGraphApiRoutes:
     def test_get_graph_stats_route_not_found_clean_zero(self, monkeypatch):
         _set_required_env(monkeypatch)
@@ -112,10 +113,10 @@ class TestGraphApiRoutes:
         original_neo4j = getattr(app.state, "neo4j", None)
         try:
             app.state.neo4j = MockDriver()
-            resp = client.get("/api/repos/non-existent-repo/graph/stats")
+            resp = client.get("/api/repos/non-existent/repo/graph/stats")
             assert resp.status_code == 200
             data = resp.json()
-            assert data["repo_id"] == "non-existent-repo"
+            assert data["repo_id"] == "non-existent/repo"
             assert data["files_count"] == 0
             assert data["relationships_count"] == 0
         finally:
@@ -144,10 +145,10 @@ class TestGraphApiRoutes:
         original_neo4j = getattr(app.state, "neo4j", None)
         try:
             app.state.neo4j = MockDriver()
-            resp = client.get("/api/repos/sample-repo/graph?limit=50")
+            resp = client.get("/api/repos/sample/repo/graph?limit=50")
             assert resp.status_code == 200
             data = resp.json()
-            assert data["repo_id"] == "sample-repo"
+            assert data["repo_id"] == "sample/repo"
             assert data["nodes"] == []
             assert data["edges"] == []
         finally:
@@ -161,30 +162,23 @@ class TestGraphApiRoutes:
 
 def test_live_neo4j_constraints_and_idempotent_ingestion():
     """Verify schema constraints, idempotent ingestion, re-indexing, and scoped deletion against live Neo4j."""
-    from pathlib import Path
-    from dotenv import dotenv_values
+    import os
+    from urllib.parse import urlsplit
 
     async def _run_live_test():
         configure_tls()
-
-        # Load real credentials directly from .env to isolate from prior test monkeypatching
-        env_path = Path(__file__).resolve().parent.parent / ".env"
-        env_vals = dotenv_values(env_path)
-
-        uri = env_vals.get("NEO4J_URI")
-        password = env_vals.get("NEO4J_PASSWORD")
-        username = env_vals.get("NEO4J_USERNAME", "neo4j")
-        db = env_vals.get("NEO4J_DATABASE")
-
-        # Skip only if real live credentials are missing from .env
-        if not uri or not password:
-            pytest.skip("Neo4j live credentials not found in .env")
+        uri = os.getenv("DEVGRAPH_TEST_NEO4J_URI")
+        if not uri or urlsplit(uri).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            pytest.skip("Set DEVGRAPH_TEST_NEO4J_URI to a disposable local database to enable write tests.")
+        password = os.getenv("DEVGRAPH_TEST_NEO4J_PASSWORD")
+        username = os.getenv("DEVGRAPH_TEST_NEO4J_USERNAME", "neo4j")
+        db = os.getenv("DEVGRAPH_TEST_NEO4J_DATABASE")
 
         driver = AsyncGraphDatabase.driver(
             uri,
-            auth=(username, password),
+            auth=(username, password) if password else None,
         )
-        test_repo_id = "test-live-devgraph-repo"
+        test_repo_id = "test-live/devgraph-repo"
 
         try:
             # Step A: Ensure Schema Constraints
@@ -337,6 +331,7 @@ export function formatUser(u: User): string {
 #
 #   Fix: always launch with .venv/bin/uvicorn (see Backend/run.sh).
 
+@pytest.mark.usefixtures("grant_mock_repository_access")
 class TestGraphEndpointReachability:
     """Guard against the zombie-worker hang: the API must return promptly, not hang."""
 
@@ -412,16 +407,23 @@ class TestGraphEndpointReachability:
         class _TreeResp:
             status_code = 200
             def json(self):
-                return {"tree": [{"type": "blob", "path": "broken.py"}]}
+                return {"sha": "a" * 40, "tree": [{"type": "blob", "path": "broken.py"}]}
 
         # Simulate _fetch_repo_file_content always raising
-        async def _fake_fetch(repo_id, path, request):
+        async def _fake_fetch(repo_id, path, request, *, ref):
+            assert ref == "a" * 40
             raise RuntimeError("simulated GitHub timeout")
 
         class _FakeClient:
             async def __aenter__(self): return self
             async def __aexit__(self, *_): pass
-            async def get(self, *_a, **_kw): return _TreeResp()
+            async def get(self, url, **kwargs):
+                if "/commits/" in url:
+                    assert url.endswith("/commits/main")
+                else:
+                    assert url.endswith("/git/trees/" + "a" * 40)
+                    assert kwargs["params"] == {"recursive": "1"}
+                return _TreeResp()
 
         monkeypatch.setattr(_main, "_resolve_public_repo", _fake_resolve)
         monkeypatch.setattr(_main, "_fetch_repo_file_content", _fake_fetch)
@@ -437,3 +439,216 @@ class TestGraphEndpointReachability:
         assert resp.status_code in (200, 500), f"Unexpected status: {resp.status_code}"
         skip_logs = [r for r in caplog.records if "skipping" in r.message and "broken.py" in r.message]
         assert skip_logs, "Expected a WARNING log for the skipped file but none was emitted"
+
+
+class TestNeo4jBatchingAndRetry:
+    """Regression tests for Neo4j pool configuration, chunk sub-batching, and SessionExpired retry."""
+
+    @staticmethod
+    def _make_mock_driver(fail_first_chunk_query: bool = False):
+        from neo4j.exceptions import SessionExpired
+
+        state = {
+            "sessions_opened": 0,
+            "calls": [],
+            "chunk_failures_injected": 0,
+        }
+
+        class _Counters:
+            nodes_created = 1
+            relationships_created = 0
+
+        class _Summary:
+            counters = _Counters()
+
+        class _Record:
+            def __init__(self, data=None):
+                self._data = data or {}
+
+            def __getitem__(self, key):
+                return self._data[key]
+
+            def get(self, key, default=None):
+                return self._data.get(key, default)
+
+        class _Result:
+            async def consume(self):
+                return _Summary()
+
+            async def single(self):
+                return _Record({"deleted": 0})
+
+        class _Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def run(self, query, parameters=None, **kwargs):
+                params = parameters if parameters is not None else kwargs
+                state["calls"].append((query, params))
+                if (
+                    fail_first_chunk_query
+                    and "UNWIND $chunks" in query
+                    and state["chunk_failures_injected"] == 0
+                ):
+                    state["chunk_failures_injected"] += 1
+                    raise SessionExpired("Failed to read from defunct connection")
+                return _Result()
+
+        class _Driver:
+            def session(self, **kwargs):
+                state["sessions_opened"] += 1
+                return _Session()
+
+        return _Driver(), state
+
+    def test_ingest_chunks_sub_batched(self):
+        import asyncio
+        from app.graph import _DEFAULT_CHUNK_BATCH_SIZE, ingest_repository_graph
+        from app.models import CodeChunk, FileParseResult
+
+        assert _DEFAULT_CHUNK_BATCH_SIZE == 25
+        driver, state = self._make_mock_driver(fail_first_chunk_query=False)
+
+        chunks = [
+            CodeChunk(
+                chunk_id=f"owner/repo:src/mod.py:fn_{i}",
+                repo_id="owner/repo",
+                file_path="src/mod.py",
+                language="Python",
+                kind="function",
+                symbol_name=f"fn_{i}",
+                start_line=i * 2 + 1,
+                end_line=i * 2 + 2,
+                content=f"def fn_{i}():\n    return {i}\n",
+                token_count=5,
+            )
+            for i in range(60)
+        ]
+        parsed_file = FileParseResult(
+            path="src/mod.py",
+            language="Python",
+            analyzed=True,
+            symbols=[],
+            chunks=chunks,
+            lines_count=120,
+            size_bytes=1200,
+        )
+        repo_info = {
+            "repo_id": "owner/repo",
+            "name": "repo",
+            "owner": "owner",
+            "full_name": "owner/repo",
+            "default_branch": "main",
+            "description": "",
+            "language": "Python",
+            "url": "https://github.com/owner/repo",
+        }
+
+        summary = asyncio.run(
+            ingest_repository_graph(
+                driver,
+                repo_info,
+                [parsed_file],
+                clear_existing=False,
+            )
+        )
+
+        chunk_batch_sizes = [
+            len(params["chunks"])
+            for query, params in state["calls"]
+            if "UNWIND $chunks" in query
+        ]
+        assert chunk_batch_sizes == [25, 25, 10]
+        assert summary.success is True
+        assert summary.chunks_indexed == 60
+
+    def test_ingest_retries_on_session_expired(self, monkeypatch):
+        import asyncio
+        import app.graph as _graph
+        from app.models import CodeChunk, FileParseResult
+
+        async def _fast_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(_graph.asyncio, "sleep", _fast_sleep)
+
+        driver, state = self._make_mock_driver(fail_first_chunk_query=True)
+
+        chunks = [
+            CodeChunk(
+                chunk_id=f"owner/repo:src/mod.py:fn_{i}",
+                repo_id="owner/repo",
+                file_path="src/mod.py",
+                language="Python",
+                kind="function",
+                symbol_name=f"fn_{i}",
+                start_line=i * 2 + 1,
+                end_line=i * 2 + 2,
+                content=f"def fn_{i}():\n    return {i}\n",
+                token_count=5,
+            )
+            for i in range(5)
+        ]
+        parsed_file = FileParseResult(
+            path="src/mod.py",
+            language="Python",
+            analyzed=True,
+            symbols=[],
+            chunks=chunks,
+            lines_count=10,
+            size_bytes=100,
+        )
+        repo_info = {
+            "repo_id": "owner/repo",
+            "name": "repo",
+            "owner": "owner",
+            "full_name": "owner/repo",
+            "default_branch": "main",
+            "description": "",
+            "language": "Python",
+            "url": "https://github.com/owner/repo",
+        }
+
+        summary = asyncio.run(
+            _graph.ingest_repository_graph(
+                driver,
+                repo_info,
+                [parsed_file],
+                clear_existing=False,
+            )
+        )
+
+        chunk_calls = [
+            params for query, params in state["calls"] if "UNWIND $chunks" in query
+        ]
+        assert state["chunk_failures_injected"] == 1
+        assert len(chunk_calls) == 2  # first failed, second succeeded
+        assert state["sessions_opened"] >= 4  # Repo + File + failed Chunk + retried Chunk
+        assert summary.success is True
+        assert summary.chunks_indexed == 5
+
+    def test_create_neo4j_driver_configures_pool_resilience(self, monkeypatch):
+        import app.graph as _graph
+
+        captured = {}
+
+        def _fake_driver_factory(uri, auth=None, **kwargs):
+            captured["uri"] = uri
+            captured["auth"] = auth
+            captured["kwargs"] = kwargs
+            return object()
+
+        monkeypatch.setattr(_graph.AsyncGraphDatabase, "driver", _fake_driver_factory)
+
+        _graph.create_neo4j_driver("neo4j+s://x", "neo4j", "pwd")
+
+        assert captured["uri"] == "neo4j+s://x"
+        assert captured["auth"] == ("neo4j", "pwd")
+        assert captured["kwargs"]["max_connection_lifetime"] == 300
+        assert captured["kwargs"]["liveness_check_timeout"] == 30.0
+        assert captured["kwargs"]["connection_timeout"] == 30.0
+        assert captured["kwargs"]["connection_acquisition_timeout"] == 60.0
+        assert captured["kwargs"]["keep_alive"] is True

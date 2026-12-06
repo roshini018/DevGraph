@@ -526,6 +526,9 @@ def chunk_file(
     if not content or not content.strip():
         return []
 
+    if "/" in repo_id:
+        repo_id = repo_id.strip().lower()
+
     lines = content.splitlines()
     total_lines = len(lines)
     chunks: list[CodeChunk] = []
